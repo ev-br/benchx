@@ -321,9 +321,11 @@ def _case_run(tmp, tree, flags, case, env=None):
     env = {**os.environ, **(env or {})}
     runnable = adapter.locate(tree, "mod.py", env)
     applied, invocation = adapter.protocol(PRECISION)
+    if flags is not None:
+        invocation = {**invocation, "flags": flags}
     native = tmp / "case" / "0000.native.json"
     native.parent.mkdir(exist_ok=True)
-    return runnable, env, adapter.run_case(runnable, case, flags if flags is not None else invocation, env, 60, native)
+    return runnable, env, adapter.run_case(runnable, case, invocation, env, 60, native)
 
 
 def test_scrubbing_is_real_without_copy_env(tmp, tree):
@@ -610,6 +612,8 @@ HOOKED = textwrap.dedent("""
     def bench_pop():
         state["data"].pop()  # fails unless every call sees a fresh setup
 
+    bench_pop.setup_scope = "call"
+
     def bench_gc_off():
         if gc.isenabled():
             raise RuntimeError("the collector ran while timed")
@@ -651,6 +655,12 @@ def test_setup_and_teardown_run_around_every_timed_call(tmp, hooked):
     assert protocol["pyperf"]["setup_scope"] == "call"
     assert protocol["gc"] == "disabled" and protocol["timer"] == "perf_counter"
     assert "timing-helper" in {a["kind"] for a in doc["provenance"]["artifacts"]}
+
+
+def test_setup_runs_once_per_value_unless_the_function_declares_call(tmp, hooked):
+    (doc,) = run_order(tmp, pyperf_order(hooked, "scope", case_filter="^bench_gc_off$"), "scope")
+    assert outcome(doc)["status"] == "success"
+    assert doc["coordinates"]["protocol"]["pyperf"]["setup_scope"] == "sample"  # asv's default is "call"
 
 
 def test_the_collector_is_off_unless_a_benchmark_or_the_order_says_otherwise(tmp, hooked):

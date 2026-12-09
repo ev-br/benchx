@@ -29,11 +29,8 @@ means no warmup, any other a single warmup value; `timeout` is pyperf's
 per-worker `--timeout`, rounded up to whole seconds (asv's default 60 s). Each
 result reports its own case's protocol (`case_protocol`).
 
-Garbage collector: off while calls are timed, as asv and `timeit` time, unless
-the order's `precision.gc` (`adapter.precision.gc` in `benchx.conf.json`; no
-flag sets it) is "enabled". A benchmark that declares `gc_enabled` (function,
-class or module) keeps its own. Each result records its case's `protocol.gc`,
-and its clock (`timer`, asv's attribute) in `protocol.timer`.
+Garbage collector and clock: the pyperf adapter's rule (`benchx_timing`); each
+result records its case's `protocol.gc` and `protocol.timer`.
 
 Setup scope: a benchmark with setup hooks (its own `setup`, or a module-level
 one) declares how often they run with `setup_scope`, looked up like the other
@@ -99,9 +96,7 @@ DEFAULT_VALUES = 5  # asv's adaptive repeat takes at most 5 samples per round wh
 DEFAULT_SAMPLE_TIME = 0.01
 DEFAULT_TIMEOUT = 60.0
 DEFAULT_GC = pyperf.DEFAULTS["gc"]
-SETUP_SCOPES = ("call", "sample")  # benchx_timing.SETUP_SCOPES
 UNBATCHED = "setup-per-call-unbatched"
-PYPERF_TIMEOUT_EXIT = pyperf.PYPERF_TIMEOUT_EXIT
 
 
 def default_precision() -> dict:
@@ -332,7 +327,7 @@ def _plan(info: dict, invocation: dict) -> dict:
     loops, loops_from = invocation["loops"], "order"
     if loops is None and int(declared.get("number", 0)) > 0:
         loops, loops_from = int(declared["number"]), "number"
-    scope = declared.get("setup_scope", "call") if info["has_setup"] else None
+    scope = info["timing"]["setup_scope"]
     if loops is None and scope == "call":
         loops, loops_from = 1, "setup_scope"  # every timed call sees fresh state
     elif loops is None:
@@ -356,7 +351,7 @@ def _plan(info: dict, invocation: dict) -> dict:
         "loops_from": loops_from,
         "setup_scope": scope,
         # the benchmark's own gc_enabled, else the order's gc
-        "gc": (info.get("timing") or {}).get("gc") or invocation.get("gc") or DEFAULT_GC,
+        "gc": info["timing"]["gc"] or invocation.get("gc") or DEFAULT_GC,
     }
 
 
@@ -458,7 +453,7 @@ def run_case(runnable, case, invocation, env, timeout, native_path, env_names=No
                 runtime_name="benchx_asv_runtime",
                 runtime=str(runtime.resolve()),
                 digest_key=pyperf.ENV_DIGEST_KEY,
-                has_cache=bool(info["setup_cache_key"]),
+                has_cache=bool(info["timing"]["setup_cache_key"]),
                 load=load,
                 cache=str(Path(scratch, "cache.pickle")),
                 case=case,
@@ -586,8 +581,8 @@ def context_facts(native: dict | None) -> tuple[dict, dict]:
             info["benchmark_version"] = benchmark["version"]
         if benchmark.get("declared"):
             info["declared"] = benchmark["declared"]
-        if benchmark.get("setup_cache_key"):
-            info["setup_cache_key"] = benchmark["setup_cache_key"]
+        if benchmark["timing"]["setup_cache_key"]:
+            info["setup_cache_key"] = benchmark["timing"]["setup_cache_key"]
     return system, info
 
 

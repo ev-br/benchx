@@ -379,7 +379,7 @@ def test_the_asv_runtime_returns_what_the_suite_switched_off(tmp):
 def test_a_plan_says_where_each_setting_came_from_and_what_the_order_asked_for_in_vain(caplog):
     from benchx.adapters import asv
 
-    info = {"declared": {"setup_scope": "call", "repeat": 0}, "has_setup": True}
+    info = {"declared": {"setup_scope": "call", "repeat": 0}, "timing": {"setup_scope": "call", "gc": None}}
     invocation = {"processes": 20, "values": None, "loops": None, "min_time": 0.2, "warmups": None}
     plan = asv._plan(info, invocation)
     with caplog.at_level(logging.DEBUG, logger="benchx"):

@@ -116,9 +116,6 @@ class Benchmark(timing.Timed):
             "params": self.params,
             "param_names": self.param_names,
             "version": self.version,
-            "setup_cache_key": self.setup_cache_key,
-            "has_setup": bool(self.setups),
-            "has_teardown": bool(self.teardowns),
             "declared": declared,
             "timing": self.timing(),
         }

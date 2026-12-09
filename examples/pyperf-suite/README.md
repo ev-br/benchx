@@ -270,9 +270,8 @@ supplied to `pyperf` through the work-order:
 - `calibration`: `adaptive` with `minimum_sample_seconds` lets pyperf pick how many calls
   make up one value; `{"mode": "fixed", "n_iterations": N}` fixes it.
 - `warmup`: `{"mode": "count", "n_warmup": N}` discards N values per process, or `{"mode": "none"}`.
-- `gc`: `"disabled"` (the default) turns the garbage collector off while calls are timed, as
-  asv and `timeit` time; `"enabled"` leaves it running. A benchmark that sets its own
-  `gc_enabled = True` or `False` keeps it.
+- `gc`: `"disabled"` (the default) turns the garbage collector off while calls are timed;
+  `"enabled"` leaves it running. A benchmark's own `gc_enabled` wins.
 - Every key is optional; pyperf's defaults (20 x 3, adaptive 0.1 s, 1 warmup) and the collector
   off fill the rest.
 

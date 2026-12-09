@@ -204,8 +204,8 @@ Each result records which copy of the target's `pyproject.toml` project the work
 import (`provenance.info.pyperf.installed`), and `bx compare` warns if both sides import
 the same one.
 
-A function has a version, as an asv benchmark does: a `version` attribute (the function's,
-else its module's), else a hash of its source and its setup hooks' (as asv_runner hashes a
+A function has a version, as an asv benchmark does: the function's `version`
+attribute (not its module's), else a hash of its source and its setup hooks' (as asv_runner hashes a
 benchmark: comments and docstrings count; what it calls, its `params` and the library under
 test do not). Each result records it in
 `protocol.pyperf.benchmark_version`, and protocol is what the two sides of a comparison must
@@ -218,8 +218,12 @@ function without readable source has no version.
 A function is timed as an asv benchmark is, by the same code (`adapters/benchx_timing.py`):
 pyperf decides the processes, warmups, loops and values, and benchx times the calls. Hooks
 and timing attributes are looked up on the function, then on its module. `setup` and
-`teardown` run outside the timed region, before every call by default (`setup_scope =
-"sample"`: once per value, the value's calls sharing it); `setup` raising
+`teardown` run outside the timed region, once per value by default (`setup_scope =
+"sample"`, as proposed in asv#1613: the value's calls share what setup built, so the function
+must leave it as it found it; asv's own default is `"call"`). A function whose calls change what
+setup built declares `setup_scope = "call"`: setup then runs before every call, each call is
+timed alone with the clock's own cost in it, and pyperf cannot batch calls, so use it only for
+functions much slower than a clock reading. `setup` raising
 `NotImplementedError`, or a combination in `skip_params`, makes the case skipped;
 `setup_cache` runs once per case and its value is the first argument. A module's own
 `setup`, `teardown` and `setup_cache` are hooks, never cases. `timer` names the clock
@@ -306,11 +310,8 @@ timer. For a fast benchmark that timing is mostly timer overhead, and the result
 is flagged `setup-per-call-unbatched`. A benchmark whose calls leave the set-up
 state intact can declare `setup_scope = "sample"` (on the function, class or
 module, as proposed in asv#1613): setup then runs once per value and pyperf
-calibrates loops as usual. The garbage collector and the clock follow the pyperf
-adapter's rule, from the same code: the collector is off while calls are timed unless the
-benchmark's `gc_enabled` (function, class or module) or the order's `adapter.precision.gc`
-says otherwise, and the clock is the benchmark's `timer`; each result records them in
-`protocol.gc` and `protocol.timer`. The flags are pyperf's
+calibrates loops as usual (the pyperf adapter's default is `"sample"`). The garbage collector and the clock are the pyperf
+adapter's (above), recorded in `protocol.gc` and `protocol.timer`. The flags are pyperf's
 (asv's rounds are `--processes`, repeat `--values`, number `--loops`, sample_time
 `--min-time`, and `--warmups`); what they leave out comes from each benchmark's own
 `repeat`, `number`, `sample_time`, `warmup_time` and `timeout`, then asv's defaults

@@ -175,7 +175,7 @@
           ]
         },
         "gc": {
-          "description": "The garbage collector while timed calls run (protocol.gc): 'disabled' (the default of the pyperf and asv adapters, as asv and timeit time) or 'enabled'. It is the order's default: a benchmark that declares its own (`gc_enabled`, for the pyperf and asv adapters) keeps it. A harness without a collector refuses it.",
+          "description": "The garbage collector while timed calls run (protocol.gc): 'disabled' (the default) or 'enabled'. A benchmark's own `gc_enabled` wins. A harness without a collector refuses it.",
           "enum": ["disabled", "enabled"]
         }
       }

@@ -1,12 +1,11 @@
 """How a benchmark callable is timed (`benchx_timing`): one rule for the pyperf and asv adapters.
 
-The garbage collector is off while calls are timed unless the benchmark declares `gc_enabled = True`
-or the order's `precision.gc` (`adapter.precision.gc` in benchx.conf.json) says "enabled" for a
-benchmark that declares nothing; the clock is the benchmark's `timer`; setup hooks run outside the
-timed region. None of this needs pyperf: `time_func` is called here as pyperf would call it.
+The collector, the clock and the setup hooks of a timed call. None of this needs pyperf: `time_func`
+is called here as pyperf would call it.
 """
 
 import gc
+import hashlib
 import importlib.util
 import itertools
 import json
@@ -15,7 +14,6 @@ import textwrap
 import pytest
 
 from benchx import config, harnesses
-from benchx.adapters import benchx_params as params
 from benchx.adapters import benchx_timing as timing
 from benchx.adapters import gbench
 from benchx.adapters.base import Unsupported
@@ -123,6 +121,7 @@ def test_setup_runs_before_every_call_outside_the_timer(tmp_path):
             state["data"].pop()  # fails unless every call sees a fresh setup
 
         bench.timer = lambda: next(clock)
+        bench.setup_scope = "call"
         """,
     )
     assert bench.timing()["setup_scope"] == "call"
@@ -152,6 +151,14 @@ def test_sample_scope_shares_one_setup_across_a_values_calls(tmp_path):
     assert bench.func.__globals__["calls"] == ["setup", "call", "call", "setup", "call", "call"]
 
 
+def test_a_functions_setup_runs_once_per_value_unless_it_declares_call(tmp_path):
+    text = "def setup():\n    pass\n\ndef bench():\n    pass\n"
+    assert timed(tmp_path, text).timing()["setup_scope"] == "sample"
+    assert timed(tmp_path, text + "\nbench.setup_scope = 'call'\n").timing()["setup_scope"] == "call"
+    mod = module(tmp_path, text)
+    assert timing.Timed(mod.bench, [mod.bench, mod]).timing()["setup_scope"] == "call"  # the asv adapter's default
+
+
 def test_skip_params_and_not_implemented_skip(tmp_path):
     text = """
         def bench(n):
@@ -174,14 +181,23 @@ def test_a_functions_parameters_are_its_own_not_its_modules(tmp_path):
 
 def test_the_version_of_a_function_without_hooks_is_unchanged(tmp_path):
     mod = module(tmp_path, "def bench():\n    # a comment counts\n    return 1\n")
-    assert timing.function(mod, "bench").version == params.source_version(mod.bench)
+    # the hash pyperf-adapter results have always recorded: results made before stay comparable
+    source = "def bench():\n    # a comment counts\n    return 1"
+    assert timing.function(mod, "bench").version == hashlib.sha256(source.encode()).hexdigest()
 
 
 def test_a_setup_hook_is_part_of_the_version(tmp_path):
     plain = timed(tmp_path, "def bench():\n    pass\n").version
     hooked = timed(tmp_path, "def setup():\n    pass\n\ndef bench():\n    pass\n").version
     assert hooked != plain
-    assert timed(tmp_path, "version = 'v2'\n\ndef bench():\n    pass\n").version == "v2"
+    assert timed(tmp_path, "def bench():\n    pass\n\nbench.version = 'v2'\n").version == "v2"
+
+
+def test_a_version_name_in_the_module_is_not_the_functions_version(tmp_path):
+    plain = timed(tmp_path, "def bench():\n    pass\n").version
+    imported = timed(tmp_path, "from importlib.metadata import version\n\ndef bench():\n    pass\n")
+    assert imported.version == plain  # not "<function version at 0x...>", which differs in every process
+    assert timed(tmp_path, "version = '9'\n\ndef bench():\n    pass\n").version == plain
 
 
 @pytest.mark.parametrize(

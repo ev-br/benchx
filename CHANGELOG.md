@@ -5,11 +5,12 @@
   loops and values, and benchx times the calls. The pyperf adapter now honours asv's
   `setup`, `teardown`, `setup_cache`, `skip_params`, `setup_scope` and `timer`, looked up
   on the function and then its module; a skipped setup is a `skipped` result, and a module's
-  own hooks are no longer cases. Its producer version is 0.3.0.
+  own hooks are no longer cases. Its `setup_scope` defaults to `"sample"` (setup once per
+  value; asv's default is `"call"`, before every call). Its producer version is 0.3.0.
 - The garbage collector is off while calls are timed in both adapters. `adapter.precision.gc`
-  in `benchx.conf.json` (`"disabled"`, the default, or `"enabled"`) sets it for an order,
-  and a benchmark's own `gc_enabled = True`/`False` overrides it; there is no command-line
-  flag. The work order's precision has a new optional `gc`, which Google Benchmark refuses.
+  (`"disabled"`, the default, or `"enabled"`) sets it for an order and a benchmark's
+  `gc_enabled` overrides it; there is no flag. The work order's precision has a new
+  optional `gc`, which Google Benchmark refuses.
 - Each result records its case's own `protocol.gc` and `protocol.timer` (a benchmark's declared
   `timer` was recorded as `perf_counter`). pyperf-adapter results made before this change
   recorded `gc: enabled`, so they do not compare with new ones unless the benchmark sets

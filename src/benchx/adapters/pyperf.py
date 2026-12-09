@@ -10,15 +10,13 @@ procedure.
 Timing is the asv adapter's, from the same files (`benchx_timing`, `DRIVER`,
 `run_driver`): pyperf schedules the processes, warmups, loops and values, and
 `benchx_timing.Timed.time_func` times the calls. A function's hooks and timing
-attributes are looked up on it, then on its module, as asv looks them up:
-`setup` and `teardown` run outside the timed region (`setup_scope`: before every
-call by default, or once per value), `setup` raising NotImplementedError or a
-combination in `skip_params` makes the case skipped, `setup_cache` runs once per
-case, and `timer` names the clock. The garbage collector is off while calls are
-timed unless the order's `precision.gc` (`adapter.precision.gc` in
-`benchx.conf.json`; no flag sets it) is "enabled"; a function that declares
-`gc_enabled` keeps its own. Each result records its own case's `gc` and `timer`,
-and `setup_scope` under `protocol.pyperf` when there are setup hooks.
+attributes (`setup`, `teardown`, `setup_cache`, `skip_params`, `setup_scope`,
+`timer`, `gc_enabled`) are looked up on it, then on its module, as asv looks them
+up; a skipped setup is a `skipped` result. `setup_scope` defaults to "sample" here
+(setup once per value; asv's default is "call", before every call). The collector
+is off while calls are timed unless `precision.gc` or the function's `gc_enabled`
+says otherwise. Each result records its case's `gc` and `timer`, and `setup_scope`
+under `protocol.pyperf` when there are setup hooks.
 
 Parameters: pyperf has none of its own, so a function declares them as asv does,
 with the attributes `params` (one list of values per parameter, or one flat list)
@@ -30,12 +28,11 @@ a function, so its bare name selects every combination (`benchx_params.expand`).
 A module's own `setup`, `teardown` and `setup_cache` are hooks, never cases.
 
 Version: a function has one, as in asv, so that an edited benchmark is not compared with its
-old self. It is a `version` attribute (the function's, else the module's) when there is one,
-else a hash of its source and its setup hooks' (`benchx_timing`; for a function without hooks,
-`benchx_params.source_version`), found when the module is listed, and recorded in each
-result's `protocol.pyperf.benchmark_version`. Protocol is what the sides must agree on, so two
-revisions whose function differs fail `sides-agree`. A function without readable source has no
-version.
+old self. It is the function's `version` attribute (not the module's) when there is one,
+else a hash of its source and its setup hooks' (`benchx_timing`), found when the module is
+listed, and recorded in each result's `protocol.pyperf.benchmark_version`. Protocol is what
+the sides must agree on, so two revisions whose function differs fail `sides-agree`. A
+function without readable source has no version.
 
 The driver records the environment it actually had, before it imports the
 user's module: a digest in every worker's run metadata and, from a worker,
@@ -438,12 +435,9 @@ def skipped_results(quantities, planned, reason) -> list[dict]:
 
 
 def run_case(runnable, case, invocation, env, timeout, native_path, env_names=None, harness_verbosity=0) -> dict:
-    """Run one case; never raises for harness failures, which become results. `invocation` is `protocol`'s;
-    a bare list is taken as pyperf's flags, with the default collector policy."""
-    if isinstance(invocation, dict):
-        flags, gc = invocation["flags"], invocation.get("gc") or DEFAULTS["gc"]
-    else:
-        flags, gc = invocation, DEFAULTS["gc"]
+    """Run one case; never raises for harness failures, which become results. `invocation` is `protocol`'s:
+    pyperf's `flags` and the collector policy `gc`."""
+    flags, gc = invocation["flags"], invocation["gc"]
     if env_names is None:
         env_names = snapshot.env_allowlist(env, ENV_ALLOWLIST)
     stem = native_path.name.removesuffix(".native.json")

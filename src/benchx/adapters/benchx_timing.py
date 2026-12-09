@@ -10,13 +10,13 @@ come its hooks, `setup` and `teardown` (in any case, as asv finds them), `setup_
 `skip_params`, its `version`, and how it is timed:
 
 - `timer`: the clock, `time.perf_counter` unless the benchmark names another;
-- `setup_scope`: how often the setup hooks run, always outside the timed region. "call", the default
-  (asv_runner >= 0.3.0: asv#966, asv_runner#53), before every call, so every call sees freshly set-up
-  state; "sample" (proposed in asv#1613) once per value, the calls of a value sharing it;
-- `gc_enabled`: whether the garbage collector may run while calls are timed. A benchmark that declares
-  it keeps it; one that does not takes the order's `precision.gc` (`benchx.conf.json`'s
-  `adapter.precision.gc`), which is "disabled" unless set, as asv and `timeit` time. Enabled leaves the
-  collector as it was.
+- `setup_scope`: how often the setup hooks run, always outside the timed region. "call" (the asv
+  adapter's default; asv_runner >= 0.3.0: asv#966, asv_runner#53): before every call, so every call
+  sees freshly set-up state, but each call is timed alone and pyperf cannot batch calls. "sample" (the
+  pyperf adapter's default; proposed in asv#1613): once per value, the calls of a value sharing it, so
+  the benchmark must leave the state as it found it;
+- `gc_enabled`: whether the collector may run while calls are timed. Undeclared, the order's
+  `precision.gc` applies ("disabled" unless set, as asv and `timeit` time); enabled leaves it as found.
 
 `Timed.time_func` is what the driver hands to pyperf's `Runner.bench_time_func`. pyperf calls it with
 a loop count and records the seconds it returns, so this is the one place the clock is read.
@@ -127,7 +127,7 @@ class Timed:
     objects its attributes are looked up on, most specific first; `current` is the combination of
     parameter values it is called with (set by `select` in the adapters' loaders)."""
 
-    def __init__(self, func, sources):
+    def __init__(self, func, sources, version_sources=None, default_scope="call"):
         self.func, self.sources = func, sources
         self.setups = all_ci(sources, "setup")[::-1]
         self.teardowns = all_ci(sources, "teardown")
@@ -135,10 +135,10 @@ class Timed:
         self.setup_cache_key = setup_cache_key(self.setup_cache)
         self.skip_params = first(sources, "skip_params", [])
         self.timer = first(sources, "timer", time.perf_counter)
-        self.setup_scope = first(sources, "setup_scope", "call")
+        self.setup_scope = first(sources, "setup_scope", default_scope)
         self.gc_declared = first(sources, "gc_enabled")  # None: the order's default applies (`default_gc`)
         self.gc_enabled = self.gc_declared if self.gc_declared is not None else False
-        explicit = first(sources, "version")
+        explicit = first(version_sources or sources, "version")
         if explicit is not None:
             self.version = str(explicit)
         elif _readable(func):
@@ -273,9 +273,11 @@ def load_suite(module_path, paths=()):
 
 def function(module, name, index=None) -> Timed:
     """One benchmark function of a suite module, as the pyperf adapter has it. Its parameters are its own
-    `params` (never the module's); its hooks and timing attributes are looked up on it, then on the module."""
+    `params` and its `version` (never the module's: a `version` imported into the suite is not one); its
+    hooks and timing attributes are looked up on it, then on the module. Its `setup_scope` is "sample"
+    unless it declares one."""
     func = getattr(module, name)
-    bench = Timed(func, [func, module])
+    bench = Timed(func, [func, module], version_sources=[func], default_scope="sample")
     if index is not None:
         values, _, _ = params_.normalize(getattr(func, "params", []), getattr(func, "param_names", []))
         bench.current = params_.combination(values, index)

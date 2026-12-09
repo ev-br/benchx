@@ -13,24 +13,24 @@ import textwrap
 
 import pytest
 
-from benchx.adapters import benchx_params as params
+from benchx.adapters import benchx_timing as timing
 from benchx.store import Store
 
 _counter = itertools.count()
 
 
-def load(tmp_path, text, name="f"):
-    """The function `name` of a module made of `text`, in a file of its own (inspect reads source files)."""
+def load_module(tmp_path, text):
+    """A module made of `text`, in a file of its own (inspect reads source files)."""
     path = tmp_path / f"m{next(_counter)}.py"
     path.write_text(textwrap.dedent(text))
     spec = importlib.util.spec_from_file_location(path.stem, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return getattr(module, name)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def version(tmp_path, text, name="f"):
-    return params.source_version(load(tmp_path, text, name))
+    return timing.function(load_module(tmp_path, text), name).version
 
 
 SOURCE = "def f(n):\n    sum(range(n))"
@@ -59,30 +59,30 @@ def test_an_edit_of_the_function_is_a_new_version(tmp_path, edited):
 
 
 def test_what_is_not_the_function_is_not_in_its_version(tmp_path):
-    f = load(tmp_path, SOURCE + "\n")
-    before = params.source_version(f)
-    f.params, f.param_names = [[1, 2, 3]], ["n"]  # the values of params are the workload's, not the code's
-    assert params.source_version(f) == before
+    mod = load_module(tmp_path, SOURCE + "\n")
+    before = timing.function(mod, "f").version
+    mod.f.params, mod.f.param_names = [[1, 2, 3]], ["n"]  # the values of params are the workload's, not the code's
+    assert timing.function(mod, "f").version == before
     helper = "def helper():\n    return {value}\n\ndef f():\n    return helper()\n"
     assert version(tmp_path, helper.format(value=1)) == version(tmp_path, helper.format(value=2))  # a limit, as in asv
 
 
 def test_an_explicit_version_wins(tmp_path):
-    f = load(tmp_path, SOURCE + "\n")
-    f.version = 3
-    assert params.source_version(f) == "3"
-    g = load(tmp_path, "def f(n):\n    sum(range(n + 1))\n")
-    g.version = "3"
-    assert params.source_version(g) == params.source_version(f)  # two different bodies, one declared version
+    f = load_module(tmp_path, SOURCE + "\n")
+    f.f.version = 3
+    assert timing.function(f, "f").version == "3"
+    g = load_module(tmp_path, "def f(n):\n    sum(range(n + 1))\n")
+    g.f.version = "3"
+    assert timing.function(g, "f").version == timing.function(f, "f").version  # two bodies, one declared version
 
 
 def test_a_function_without_source_has_no_version():
     namespace = {}
     exec("def f():\n    pass\n", namespace)  # no file: inspect cannot read it
-    assert params.source_version(namespace["f"]) is None
-    assert params.source_version(len) is None  # nor can a built-in
+    assert timing.Timed(namespace["f"], [namespace["f"]]).version is None
+    assert timing.Timed(len, [len]).version is None  # nor can a built-in
     namespace["f"].version = "v1"
-    assert params.source_version(namespace["f"]) == "v1"  # but a declared version needs no source
+    assert timing.Timed(namespace["f"], [namespace["f"]]).version == "v1"  # but a declared version needs no source
 
 
 # --- through the adapter ---------------------------------------------------------------------
@@ -118,8 +118,8 @@ def test_the_listing_carries_the_version_of_each_function(tree):
     adapter.list_cases(runnable, None, env)
     versions = {name: info["version"] for name, info in runnable["benchmarks"].items()}
     assert versions == {
-        "bench_a": params.source_version(load(tree.parent, MODULE, "bench_a")),
-        "bench_b": params.source_version(load(tree.parent, MODULE, "bench_b")),
+        "bench_a": version(tree.parent, MODULE, "bench_a"),
+        "bench_b": version(tree.parent, MODULE, "bench_b"),
     }
     assert versions["bench_a"] != versions["bench_b"]
 
@@ -134,7 +134,7 @@ def test_each_result_records_the_version_of_its_function(tmp_path, tree):
         recorded.setdefault(d["coordinates"]["workload"]["name"], set()).add(
             d["coordinates"]["protocol"]["pyperf"]["benchmark_version"]
         )
-    expected = {name: {params.source_version(load(tmp_path, MODULE, name))} for name in ("bench_a", "bench_b")}
+    expected = {name: {version(tmp_path, MODULE, name)} for name in ("bench_a", "bench_b")}
     assert recorded == expected  # one version for every combination of bench_b, and not the other's
 
 
