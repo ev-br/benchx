@@ -101,7 +101,7 @@ def results(root, run_key):
 def test_flags_become_precision_and_overrides():
     precision = harnesses.ASV.flags_to_precision(processes=3, values=4, loops=5, warmups=0)
     applied, invocation = asv.protocol(precision)
-    assert invocation == {"processes": 3, "values": 4, "loops": 5, "min_time": None, "warmups": 0}
+    assert invocation == {"processes": 3, "values": 4, "loops": 5, "min_time": None, "warmups": 0, "gc": "disabled"}
     assert applied["repetitions"]["levels"] == [{"unit": "process", "n": 3}, {"unit": "value", "n": 4}]
     assert asv.protocol(asv.default_precision())[1] == {
         "processes": 2,
@@ -109,6 +109,7 @@ def test_flags_become_precision_and_overrides():
         "loops": None,
         "min_time": None,
         "warmups": None,
+        "gc": "disabled",
     }
     with pytest.raises(bench.SessionError):
         harnesses.ASV.flags_to_precision(loops=1, min_time=0.1)
@@ -606,3 +607,67 @@ def test_a_refusal_shows_the_filter_as_it_was_typed(suite, capsys):
         "1 module(s) failed to import",
         "similar",
     ]  # the suite has a module that does not import
+
+
+TIMED = textwrap.dedent("""
+    import gc, time
+
+    class Collector:
+        def time_off(self):
+            if gc.isenabled():
+                raise RuntimeError("the collector ran while timed")
+
+    class CollectorOn:
+        gc_enabled = True
+
+        def time_on(self):
+            if not gc.isenabled():
+                raise RuntimeError("the collector was off")
+
+    class CpuClock:
+        timer = time.process_time
+
+        def time_sum(self):
+            sum(range(100))
+
+    class BadGc:
+        gc_enabled = "yes"
+
+        def time_nothing(self):
+            pass
+""")
+
+
+def test_the_collector_and_the_clock_are_the_benchmarks(suite):
+    (suite / "benchmarks" / "timed.py").write_text(TIMED)
+    assert cli.main([*ASV, "--filter", r"Collector|CpuClock", "--run-key", "g", "--no-ingest", *FAST]) == cli.EXIT_OK
+    found = {k[0]: d for k, d in results(suite, "g").items()}
+    for name in ("timed.Collector.time_off", "timed.CollectorOn.time_on"):
+        assert found[name]["measurement"]["status"] == "success"  # each checked its own policy while timed
+    assert found["timed.Collector.time_off"]["coordinates"]["protocol"]["gc"] == "disabled"
+    assert found["timed.CollectorOn.time_on"]["coordinates"]["protocol"]["gc"] == "enabled"
+    assert found["timed.CpuClock.time_sum"]["coordinates"]["protocol"]["timer"] == "process_time"
+
+
+def test_the_config_files_gc_is_the_default_of_a_benchmark_that_declares_none(suite):
+    (suite / "benchmarks" / "timed.py").write_text(TIMED)
+    (suite / "benchx.conf.json").write_text(
+        json.dumps(
+            {"schema_version": "benchx/config/0.1.0", "adapter": {"name": "asv", "precision": {"gc": "enabled"}}}
+        )
+    )
+    assert cli.main([*ASV, "--filter", r"Collector", "--run-key", "gc", "--no-ingest", *FAST]) == cli.EXIT_OK
+    found = {k[0]: d for k, d in results(suite, "gc").items()}
+    off, on = found["timed.Collector.time_off"], found["timed.CollectorOn.time_on"]
+    assert off["coordinates"]["protocol"]["gc"] == "enabled"
+    assert off["measurement"]["status"] == "error"  # the order's policy reached the worker: the collector was on
+    assert on["measurement"]["status"] == "success"
+
+
+def test_a_gc_enabled_that_is_not_a_bool_is_skipped(suite, capsys):
+    (suite / "benchmarks" / "timed.py").write_text(TIMED)
+    cli.main([*ASV, "--filter", r"BadGc", "--run-key", "bad", "--no-ingest", *FAST])
+    assert (
+        "asv: skipped timed.BadGc.time_nothing: gc_enabled must be True or False, not 'yes'" in capsys.readouterr().err
+    )
+    assert results(suite, "bad") == {}

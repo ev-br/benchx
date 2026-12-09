@@ -1,3 +1,21 @@
+# Unreleased
+
+- The pyperf and asv adapters time calls the same way, by one shared module
+  (`adapters/benchx_timing.py`) and one driver: pyperf schedules processes, warmups,
+  loops and values, and benchx times the calls. The pyperf adapter now honours asv's
+  `setup`, `teardown`, `setup_cache`, `skip_params`, `setup_scope` and `timer`, looked up
+  on the function and then its module; a skipped setup is a `skipped` result, and a module's
+  own hooks are no longer cases. Its producer version is 0.3.0.
+- The garbage collector is off while calls are timed in both adapters. `adapter.precision.gc`
+  in `benchx.conf.json` (`"disabled"`, the default, or `"enabled"`) sets it for an order,
+  and a benchmark's own `gc_enabled = True`/`False` overrides it; there is no command-line
+  flag. The work order's precision has a new optional `gc`, which Google Benchmark refuses.
+- Each result records its case's own `protocol.gc` and `protocol.timer` (a benchmark's declared
+  `timer` was recorded as `perf_counter`). pyperf-adapter results made before this change
+  recorded `gc: enabled`, so they do not compare with new ones unless the benchmark sets
+  `gc_enabled = True`. A function's version now includes its setup hooks' source.
+
+
 # 0.3.0 (12/07/2026)
 
 This release makes `bx compare` more reliable, and makes the examples executable.

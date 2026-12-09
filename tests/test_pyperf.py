@@ -329,7 +329,7 @@ def _case_run(tmp, tree, flags, case, env=None):
 def test_scrubbing_is_real_without_copy_env(tmp, tree):
     """The negative case: pyperf alone scrubs the environment, so the test above would catch it."""
     _, invocation = adapter.protocol(PRECISION)
-    without = [f for f in invocation if f != "--copy-env"]
+    without = [f for f in invocation["flags"] if f != "--copy-env"]
     _, _, run = _case_run(tmp, tree, without, "needs_openblas", env={"OPENBLAS_NUM_THREADS": "1"})
     assert run["exit_status"] != 0 and run["native"] is None
     assert "OPENBLAS_NUM_THREADS is missing" in run["stderr"]
@@ -337,7 +337,7 @@ def test_scrubbing_is_real_without_copy_env(tmp, tree):
 
 def test_scrubbed_workers_are_reported_as_env_mismatch(tmp, tree):
     _, invocation = adapter.protocol(PRECISION)
-    without = [f for f in invocation if f != "--copy-env"]
+    without = [f for f in invocation["flags"] if f != "--copy-env"]
     _, _, run = _case_run(tmp, tree, without, "f")
     assert run["native"] is not None
     facts, warnings = adapter.observed_environment(run, "f", NAMES)
@@ -592,3 +592,108 @@ def test_the_runner_records_the_order_the_parameters_were_declared_in(tmp, param
     plain = [d for d in docs if d["coordinates"]["workload"]["name"] == "bench_plain"]
     assert sort and all(d["provenance"]["info"]["parameter_names"] == ["n", "key"] for d in sort)
     assert plain and all("parameter_names" not in d["provenance"]["info"] for d in plain)  # nothing to put in order
+
+
+# --- timed as the asv adapter times (benchx_timing) -----------------------------------------
+
+HOOKED = textwrap.dedent("""
+    import gc
+
+    state = {}
+
+    def setup(*args):
+        state["data"] = [1]
+
+    def teardown(*args):
+        state.pop("data", None)
+
+    def bench_pop():
+        state["data"].pop()  # fails unless every call sees a fresh setup
+
+    def bench_gc_off():
+        if gc.isenabled():
+            raise RuntimeError("the collector ran while timed")
+
+    def bench_gc_on():
+        if not gc.isenabled():
+            raise RuntimeError("the collector was off")
+
+    bench_gc_on.gc_enabled = True
+
+    def bench_skipped(n):
+        pass
+
+    bench_skipped.params = [1, 2]
+    bench_skipped.param_names = ["n"]
+    bench_skipped.skip_params = [(2,)]
+""")
+
+
+@pytest.fixture
+def hooked(tmp):
+    path = tmp / "hooked"
+    path.mkdir()
+    (path / "mod.py").write_text(HOOKED)
+    return path
+
+
+def by_name(docs) -> dict:
+    return {
+        (d["coordinates"]["workload"]["name"], json.dumps(d["coordinates"]["workload"].get("parameters", {}))): d
+        for d in docs
+    }
+
+
+def test_setup_and_teardown_run_around_every_timed_call(tmp, hooked):
+    (doc,) = run_order(tmp, pyperf_order(hooked, "hooks", case_filter="^bench_pop$"), "hooks")
+    assert outcome(doc)["status"] == "success"
+    protocol = doc["coordinates"]["protocol"]
+    assert protocol["pyperf"]["setup_scope"] == "call"
+    assert protocol["gc"] == "disabled" and protocol["timer"] == "perf_counter"
+    assert "timing-helper" in {a["kind"] for a in doc["provenance"]["artifacts"]}
+
+
+def test_the_collector_is_off_unless_a_benchmark_or_the_order_says_otherwise(tmp, hooked):
+    docs = by_name(run_order(tmp, pyperf_order(hooked, "gc", case_filter="^bench_gc_"), "gc"))
+    off, on = docs[("bench_gc_off", "{}")], docs[("bench_gc_on", "{}")]
+    assert outcome(off)["status"] == outcome(on)["status"] == "success"  # each checked its own policy while timed
+    assert off["coordinates"]["protocol"]["gc"] == "disabled"
+    assert on["coordinates"]["protocol"]["gc"] == "enabled"
+
+
+def test_the_orders_gc_is_the_default_of_a_benchmark_that_declares_none(tmp, hooked):
+    document = pyperf_order(hooked, "gc-order", case_filter="^bench_gc_on$|^bench_pop$")
+    document["precision"]["gc"] = "enabled"
+    docs = by_name(run_order(tmp, document, "gc-order"))
+    assert {k[0]: d["coordinates"]["protocol"]["gc"] for k, d in docs.items()} == {
+        "bench_gc_on": "enabled",
+        "bench_pop": "enabled",
+    }
+    document = pyperf_order(hooked, "gc-order-off", case_filter="^bench_gc_off$")
+    document["precision"]["gc"] = "enabled"
+    (doc,) = run_order(tmp, document, "gc-order-off")
+    assert outcome(doc)["status"] == "error"  # the order's policy reached the worker: the collector was on
+
+
+def test_skip_params_make_a_skipped_result(tmp, hooked):
+    docs = by_name(run_order(tmp, pyperf_order(hooked, "skip", case_filter="^bench_skipped"), "skip"))
+    assert outcome(docs[("bench_skipped", '{"n": "1"}')])["status"] == "success"
+    skipped = docs[("bench_skipped", '{"n": "2"}')]
+    assert outcome(skipped) == {"status": "skipped", "reason": "harness.skipped"}
+    assert skipped["provenance"]["info"]["message"] == "in skip_params"
+
+
+def test_hooks_are_never_cases(tmp, hooked):
+    env = dict(os.environ)
+    runnable = adapter.locate(hooked, "mod.py", env)
+    cases = adapter.list_cases(runnable, ".", env)
+    assert not {"setup", "teardown"} & set(cases)
+    assert "bench_pop" in cases
+
+
+def test_a_benchmark_that_cannot_be_timed_as_declared_is_refused(tmp, tree):
+    (tree / "mod.py").write_text("def bench_x():\n    pass\n\nbench_x.gc_enabled = 'yes'\n")
+    env = dict(os.environ)
+    runnable = adapter.locate(tree, "mod.py", env)
+    with pytest.raises(adapter.Unsupported, match="cannot time bench_x in mod.py: gc_enabled must be True or False"):
+        adapter.list_cases(runnable, None, env)

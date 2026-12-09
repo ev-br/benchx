@@ -1,22 +1,21 @@
 """ASV's benchmark language, read and run without asv (harness-adapter.md §6.7).
 
 Standalone: the standard library only, so the adapter copies this file beside
-each case's driver and the benchmark's interpreter imports it from there. The
-parameter conventions are in `benchx_params.py`, which it loads from its own
-directory, so that file is copied with it.
+each case's driver and the benchmark's interpreter imports it from there. It
+loads `benchx_timing.py` and, through it, `benchx_params.py` from its own
+directory, so those files are copied with it.
 
-This is the part of asv that gives a benchmark file its meaning: which
-functions and methods are benchmarks, how attributes resolve (the function,
-then the class instance, then the module), `params` and `param_names`, the
-`setup`/`teardown`/`setup_cache` hooks, skipping by `NotImplementedError` or
-`skip_params`, and the `version` hash of the benchmark's code. It follows
-asv_runner 0.3 (discovery.py, benchmarks/_base.py, benchmarks/time.py) so that
-names, parameter strings and versions agree with what asv itself reports.
-Timing is not here: the driver hands `time_func` to pyperf.
+This is the part of asv that finds the benchmarks in a benchmark directory and
+names them: which functions and methods are benchmarks and of which type, how
+attributes resolve (the function, then the class instance, then the module),
+`params` and `param_names`, and the benchmark's name as asv reports it. It
+follows asv_runner 0.3 (discovery.py, benchmarks/_base.py, benchmarks/time.py)
+so that names, parameter strings and versions agree with what asv itself
+reports. The hooks (`setup`, `teardown`, `setup_cache`, `skip_params`), the
+`version` hash and the timing itself are `benchx_timing`'s, which the pyperf
+adapter's functions are timed by too; the driver hands `time_func` to pyperf.
 """
 
-import gc
-import hashlib
 import importlib
 import importlib.machinery
 import importlib.util
@@ -26,26 +25,26 @@ import os
 import pkgutil
 import re
 import sys
-import textwrap
-import time
 import traceback
 
 
-def _load_params():
-    """benchx_params.py, beside this file: by its path and under its own module name, so that
-    nothing on sys.path (a benchmark's own `params` module, say) can stand in for it."""
-    if "benchx_params" in sys.modules:
-        return sys.modules["benchx_params"]
+def _load_timing():
+    """benchx_timing.py, beside this file: by its path and under its own module name, as it loads
+    benchx_params.py, so that nothing on sys.path can stand in for either."""
+    if "benchx_timing" in sys.modules:
+        return sys.modules["benchx_timing"]
     spec = importlib.util.spec_from_file_location(
-        "benchx_params", os.path.join(os.path.dirname(os.path.abspath(__file__)), "benchx_params.py")
+        "benchx_timing", os.path.join(os.path.dirname(os.path.abspath(__file__)), "benchx_timing.py")
     )
     module = importlib.util.module_from_spec(spec)
-    sys.modules["benchx_params"] = module
+    sys.modules["benchx_timing"] = module
     spec.loader.exec_module(module)
     return module
 
 
-params_ = _load_params()
+timing = _load_timing()
+params_ = timing.params_
+Skipped = timing.Skipped  # the driver catches it as `rt.Skipped`
 
 # asv's benchmark types and their `type` labels; the first whose regex matches wins.
 TYPES = (
@@ -66,11 +65,8 @@ DECLARED = (
     "min_run_count",
     "timeout",
     "setup_scope",
+    "gc_enabled",
 )
-
-
-class Skipped(Exception):
-    """The case does not apply: `setup` raised NotImplementedError, or the combination is in `skip_params`."""
 
 
 class _PackageImporter:
@@ -94,80 +90,16 @@ def use_package(benchmark_dir: str) -> str:
     return name
 
 
-def _first(sources, name, default=None):
-    for source in sources:
-        value = getattr(source, name, None)
-        if value is not None:
-            return value
-    return default
-
-
-def _all_ci(sources, name):
-    """Every source's attribute named `name`, ignoring case, as asv finds setup and teardown."""
-    found = []
-    for source in sources:
-        matches = [getattr(source, key) for key in dir(source) if key.lower() == name]
-        if len(matches) > 1:
-            raise ValueError(f"{getattr(source, '__name__', source)!r} has more than one {name}")
-        if matches and matches[0] is not None:
-            found.append(matches[0])
-    return found
-
-
-def _source(items) -> str:
-    """asv's `code`: the benchmark's source, its setups' and its setup_cache's."""
-    sources, previous = [], None
-    for func in items:
-        if hasattr(func, "pretty_source"):
-            src = textwrap.dedent(func.pretty_source).lstrip()
-        else:
-            try:
-                lines, _ = inspect.getsourcelines(func)
-            except TypeError:
-                continue
-            if not lines:
-                continue
-            src = textwrap.dedent("\n".join(line.rstrip() for line in lines))
-        class_name = None
-        if inspect.ismethod(func) and "." in getattr(func, "__qualname__", ""):
-            class_name = func.__qualname__.split(".")[-2]
-        if class_name and previous != class_name:
-            src = "class {}:\n    {}".format(class_name, src.replace("\n", "\n    "))
-        elif class_name:
-            src = "    " + src.replace("\n", "\n    ")
-        sources.append(src)
-        previous = class_name
-    return "\n\n".join(sources).rstrip()
-
-
-def _setup_cache_key(func):
-    if func is None:
-        return None
-    module = inspect.getmodule(func)
-    name = ".".join(module.__name__.split(".", 1)[1:]) or inspect.getsourcefile(func)
-    return f"{name}:{inspect.getsourcelines(func)[1]}"
-
-
-class Benchmark:
+class Benchmark(timing.Timed):
     """One benchmark as asv defines it: a function or a method of a fresh class instance."""
 
     def __init__(self, name, kind, func, sources, module, attr):
-        self.name, self.type, self.func, self.module, self.attr = name, kind, func, module, attr
-        self.sources = sources
-        self.setups = _all_ci(sources, "setup")[::-1]
-        self.teardowns = _all_ci(sources, "teardown")
-        self.setup_cache = _first(sources, "setup_cache")
-        self.setup_cache_key = _setup_cache_key(self.setup_cache)
-        explicit = _first(sources, "version")
-        code = _source([func] + self.setups + [self.setup_cache])
-        self.version = str(explicit) if explicit is not None else hashlib.sha256(code.encode()).hexdigest()
+        super().__init__(func, sources)
+        self.name, self.type, self.module, self.attr = name, kind, module, attr
         self.raw_params, self.param_names, self.params = params_.normalize(
-            _first(sources, "params", []), _first(sources, "param_names", [])
+            timing.first(sources, "params", []), timing.first(sources, "param_names", [])
         )
-        self.skip_params = _first(sources, "skip_params", [])
-        self.declared = {k: _first(sources, k) for k in DECLARED if _first(sources, k) is not None}
-        self.timer = _first(sources, "timer", time.perf_counter)
-        self.current, self.cache, self._has_cache = (), None, False
+        self.declared = {k: timing.first(sources, k) for k in DECLARED if timing.first(sources, k) is not None}
 
     def describe(self) -> dict:
         """What the adapter needs to plan and record a case, as JSON."""
@@ -188,90 +120,12 @@ class Benchmark:
             "has_setup": bool(self.setups),
             "has_teardown": bool(self.teardowns),
             "declared": declared,
+            "timing": self.timing(),
         }
 
     def select(self, index):
         if index is not None:
             self.current = params_.combination(self.raw_params, index)
-
-    def set_cache(self, cache):
-        self.cache, self._has_cache = cache, True
-
-    def _args(self):
-        return ((self.cache,) if self._has_cache else ()) + tuple(self.current)
-
-    def setup(self):
-        """Run the setups; Skipped when the case does not apply."""
-        if tuple(self.current) in self.skip_params:
-            raise Skipped("in skip_params")
-        try:
-            for setup in self.setups:
-                setup(*self._args())
-        except NotImplementedError as e:
-            raise Skipped(repr(e)) from None
-
-    def teardown(self):
-        for teardown in self.teardowns:
-            teardown(*self._args())
-
-    def prepare_cache(self):
-        """asv's setup_cache step: parameter-free setups, then setup_cache's value."""
-        for setup in self.setups:
-            if not inspect.ismethod(setup):
-                try:
-                    inspect.signature(setup).bind()
-                except TypeError:
-                    continue
-                setup()
-        return self.setup_cache()
-
-    def time_func(self):
-        """pyperf's time_func(loops): seconds for `loops` calls, the collector off as
-        under asv. With setup hooks, `setup_scope` says how often they run, outside
-        the timed region: "call" (the default, as asv_runner >= 0.3.0: asv#966,
-        asv_runner#53) before every call, so every call sees freshly set-up state;
-        "sample" (proposed in asv#1613) once per value, the calls of a value sharing it."""
-        func, args, timer = self.func, self._args(), self.timer
-        fresh = [True]  # the first value (or call) uses the setup the driver ran
-        if not self.setups or self.declared.get("setup_scope", "call") == "sample":
-
-            def run(loops):
-                if self.setups and not fresh[0]:
-                    self.teardown()
-                    self.setup()
-                fresh[0] = False
-                enabled = gc.isenabled()
-                gc.disable()
-                try:
-                    start = timer()
-                    for _ in range(loops):
-                        func(*args)
-                    return timer() - start
-                finally:
-                    if enabled:
-                        gc.enable()
-
-            return run
-
-        def run_isolated(loops):
-            enabled = gc.isenabled()
-            gc.disable()
-            total = 0.0
-            try:
-                for _ in range(loops):
-                    if not fresh[0]:
-                        self.teardown()
-                        self.setup()
-                    fresh[0] = False
-                    start = timer()
-                    func(*args)
-                    total += timer() - start
-            finally:
-                if enabled:
-                    gc.enable()
-            return total
-
-        return run_isolated
 
 
 def _benchmark(attr_name, module, klass, func, left_out=None):
@@ -333,8 +187,9 @@ def discover(benchmark_dir: str):
     return found, failed, left_out
 
 
-def load(benchmark_dir: str, module: str, attr: list, index=None) -> Benchmark:
-    """One benchmark by where discovery found it, without importing the rest of the suite."""
+def load(benchmark_dir: str, module: str, attr: list, index=None, gc_enabled=False) -> Benchmark:
+    """One benchmark by where discovery found it, without importing the rest of the suite, with the
+    order's collector policy for a benchmark that declares none."""
     use_package(benchmark_dir)
     mod = importlib.import_module(module)
     if len(attr) == 1:
@@ -343,6 +198,7 @@ def load(benchmark_dir: str, module: str, attr: list, index=None) -> Benchmark:
         klass = getattr(mod, attr[0])
         benchmark = _benchmark(attr[1], mod, klass, getattr(klass, attr[1]))
     benchmark.select(index)
+    benchmark.default_gc(gc_enabled)
     return benchmark
 
 
