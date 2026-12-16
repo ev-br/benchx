@@ -470,28 +470,26 @@ What the follow-up adds, and where (read, not run):
 
 ## 6. Not verified
 
-- Two GPU runs so far; what they showed and what they did not settle is design §11. `03`,
-  `10`, `11` and `13` use a fake device (a thread running queued sleeps): they check the
-  loop's contract, not a backend.
-- The torch, cupy and JAX meters exist as scripts (`gpu-sync-mwe/gpu/gpu_common.py`), not
-  in `src/`; their cost is in design §10.
-- `04` runs the worker side with a driver shaped like benchx's, not benchx's. Not run:
-  `run_case` with `quantities` (§3.3), `benchx_parts` in the native dict (§3.4 step 3),
-  `translate`, pairing and `case_protocol` (§3.4 step 5, §3.7), the adapter's failure
-  rules (§3.8), `run_driver`, the asv and pytest drivers and wrappers, and a case with a
-  waiter and only `wall-time` asked (§3.7: no recorder, no file; `04`'s driver installs
-  the recorder whenever a meter is kept).
-- The default pyperf flags quoted in §3.3 are `DEFAULTS` and the flag builder in
-  `pyperf.py` (`:78-83`, `:128-138`, `:148-151`).
-- Reasoned only: a worker killed by the timeout writes no file (`kill_group`,
-  `base.py:219`, read); pid reuse; a stale parts directory; pyperf's `--in-process`; that
-  a function of the parameters can be evaluated per combination at listing.
-- Read, not run: the store's `UnitConflict` (`results.py:151-157`); pytest-benchmark's
-  rejection of unknown `benchmark` marker keywords (it was run against 5.3.1 once);
-  pytest marker lookups (`get_closest_marker`, `iter_markers` order) and asv's
-  class-attribute binding to `self` (a reading of the code, not run); that comparison
-  sides run one by one (`session.py`); the tests named in §4 step 3.
-- `precision.meter_granularity`, the `quantities` keyword, the listers' `quantities` and
-  the name checks are designs: none exists in the code.
+Steps 1 to 8 are implemented on `gpu-sync-meters` (step 5 in three commits, step 8 as one
+example, `examples/meters`), with a fix commit after an independent review. The full
+suite passes, and each step's tests were checked to fail when the code they cover is
+broken. What that does not show:
+
+- **No real GPU.** The torch, cupy and JAX meters are in `src/benchx/adapters/
+  benchx_meters.py`. They were run against stand-in modules (`tests/test_meters.py`: call
+  order, units, absent library), and JAX's on CPU JAX. The hand scripts in
+  `gpu-sync-mwe/gpu/` ran on two RTX 2060 cards twice (design §11), but the meters in
+  `src/` have not. Their cost is design §10.
+- **The two GPU questions of §11 stay open:** torch events stamped late on an idle stream
+  (`g09`), and the extra cost of cupy in per-call mode (`g10`, written, not run).
+- **Not run:** `bx compare` over real git revisions with more than one quantity (a review
+  ran it between two directories), and the store beyond a four-result ingest of `nfev`.
+- **Reasoned only:** a worker killed by the timeout writes no file (`kill_group`,
+  `base.py:219`); pid reuse between workers of one case (the row count and the stored
+  wall time would disagree: `adapter.mapping-failed`); a stale parts directory.
+- **By design, not a gap:** the listing reads the meters whatever is asked, so a suite
+  whose meters conflict is refused even for a wall-time-only run (a waiting meter that
+  was ignored would leave the synchronization out of the wall time).
+- pyperf's `--in-process` was not tried with meters.
 - JAX: blocking the last result left 0 of 1180 earlier results unfinished on one GPU and
   23 of 180 across two; CUDA launches block when their queue is full (design §5).
