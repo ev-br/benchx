@@ -354,18 +354,24 @@ def case_quantities(runnable, case) -> dict:
     return offered[index or 0] if isinstance(offered, list) else offered
 
 
-def check_quantities(runnable, quantities) -> None:
-    """Refuse a quantity that is neither built in nor declared by a benchmark of the suite. The checks made before the
-    suite is listed let any name through (`QUANTITIES_FROM_SUITE`): only now is it known what the suite declares."""
+def check_declared(runnable, quantities, where: str, harness: str) -> None:
+    """Refuse a quantity that is neither built in nor declared by a benchmark of the suite (`where` names it, `harness`
+    is the adapter). The checks made before the suite is listed let any name through (`QUANTITIES_FROM_SUITE`): only
+    now is it known what the suite declares."""
     declared = runnable.get("declared", {})
     problems = [
-        f"no benchmark of {runnable['module'].name} declares {name!r}, and {NAME} does not report it; "
+        f"no benchmark of {where} declares {name!r}, and {harness} does not report it; "
         f"built in: {', '.join(sorted(QUANTITIES))}; declared by the suite: {', '.join(sorted(declared)) or 'nothing'}"
         for name in quantities
         if name not in QUANTITIES and name not in declared
     ]
     if problems:
         raise Unsupported(*problems)
+
+
+def check_quantities(runnable, quantities) -> None:
+    """`check_declared` for a pyperf suite."""
+    check_declared(runnable, quantities, runnable["module"].name, NAME)
 
 
 # The combination index is bound to a name before it is tested: `0 is not None` is a SyntaxWarning, which
@@ -438,24 +444,32 @@ def run_driver(
     native_path,
     harness_verbosity=0,
     cwd=None,
+    quantities=("wall-time",),
 ) -> dict:
     """A `run_case` for a standalone runtime (asv's, pytest's): the runtime copied beside the native
     output, `template` (a driver that loads it) formatted with `fields` and the paths it writes to,
     and run under pyperf with `flags`, in `cwd` (default: a scratch directory). The case's facts,
     with `sidecar`, are kept as `{stem}.{name}.json` and in the native output under `benchx_{name}`.
+    What the workers kept of the `quantities` beyond wall-time is merged as `run_case` of a pyperf function does.
     Never raises for harness failures, which become results."""
     stem = native_path.name.removesuffix(".native.json")
     driver = native_path.with_name(f"{stem}.driver.py")
     worker_env = native_path.with_name(f"{stem}.worker-env.json")
     sidecar_path = native_path.with_name(f"{stem}.{name}.json")
+    parts_path = native_path.with_name(f"{stem}.parts.json")
     runtime = copy_runtime(runtime, native_path.parent)
-    for stale in (native_path, worker_env, sidecar_path):
+    for stale in (native_path, worker_env, sidecar_path, parts_path):
         stale.unlink(missing_ok=True)
+    want = sorted(set(quantities) - {"wall-time"})
     with tempfile.TemporaryDirectory() as scratch:
         skipped, facts = Path(scratch, "skipped.json"), Path(scratch, "facts.json")
+        parts_dir = Path(scratch, "parts")
+        parts_dir.mkdir()
         driver.write_text(
             template.format(
                 **fields,
+                want=want,
+                parts_dir=str(parts_dir),
                 runtime=str(runtime.resolve()),
                 digest_key=ENV_DIGEST_KEY,
                 worker_env=str(worker_env.resolve()),
@@ -477,6 +491,7 @@ def run_driver(
         stdout, stderr, status = run_case_process(logger, args, env=env, cwd=cwd or scratch, timeout=timeout)
         skip = read_json(skipped)
         observed = read_json(facts) or {}
+        parts = read_parts(parts_dir) if want else None
     native = read_json(native_path)
     note_case_ended(logger, status, timeout, native_path, parsed=native is not None, skipped=skip is not None)
     if native is not None:
@@ -492,15 +507,23 @@ def run_driver(
     ]
     if worker_env.exists():
         artifacts.append(("worker-environment", "application/json", worker_env))
+    if parts is not None:
+        parts_path.write_text(json.dumps(parts, indent=1) + "\n")
+        artifacts.append(("worker-parts", "application/json", parts_path))
     return {
         "exit_status": status,
         "timed_out": status is None,
         "stdout": stdout,
         "stderr": stderr,
-        "native": {**(native or {"benchmarks": []}), f"benchx_{name}": case_info},
+        "native": {
+            **(native or {"benchmarks": []}),
+            f"benchx_{name}": case_info,
+            **({"benchx_parts": parts} if parts is not None else {}),
+        },
         "artifacts": artifacts,
         "worker_env": read_json(worker_env),
         "passed_env_digest": env_digest(env),
+        "declared": runnable.get("declared", {}),
     }
 
 
@@ -709,11 +732,12 @@ def _runs(native: dict, benchmark: dict) -> list[tuple[dict, dict]]:
     return [(run, _effective(native, benchmark, run)) for run in benchmark.get("runs", [])]
 
 
-def skipped(quantities: list[str], reason: str, attempted: int) -> list[dict]:
-    """A case its benchmark skipped (asv's NotImplementedError, pytest.skip): one output per quantity."""
+def skipped(quantities: list[str], reason: str, attempted: int, declared: dict | None = None) -> list[dict]:
+    """A case its benchmark skipped (asv's NotImplementedError, pytest.skip): one output per quantity, with the unit
+    the suite declared for a name that is not built in (`declared`, from the listing)."""
     return [
         {
-            "quantity": QUANTITIES[name][1],
+            "quantity": _quantity(name, {"declared": declared or {}}),
             "measurement": {"status": "skipped", "reason": "harness.skipped"},
             "procedure": {"attempted_repetitions": attempted, "completed_repetitions": 0},
             "info": {"message": reason},

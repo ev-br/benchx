@@ -42,7 +42,15 @@ HOST_TIME = {"unit": "s", "direction": "lower-is-better", "aggregate": "sum"}
 
 
 def timed_loop(
-    func, args=(), timer=time.perf_counter, keep_gc=False, kwargs=None, meters=(), host=None, per_call=False
+    func,
+    args=(),
+    timer=time.perf_counter,
+    keep_gc=False,
+    kwargs=None,
+    meters=(),
+    host=None,
+    per_call=False,
+    before=None,
 ):
     """pyperf's `time_func(loops)` for `func(*args, **kwargs)`: one clock reading before and one after a
     batch of calls, as pyperf's `bench_func` does, with the collector off while they run unless `keep_gc`.
@@ -65,7 +73,10 @@ def timed_loop(
     meter's quantities only, and the clock's value stands. `host` is the name for the time from the first call to
     the end of the last, read before any `stop` or `wait`; asked for, it is reported whether or not a meter waits
     (with none it is the wall time). `per_call` runs `loops` batches of one, combining each quantity by its
-    `aggregate` ("sum", "max" or "last"). `run.units` is the declarations, `run.meters` the meters."""
+    `aggregate` ("sum", "max" or "last"); `before`, if given, is called before each of them, outside the clock (asv's
+    `setup` before every call). `run.units` is the declarations, `run.meters` the meters."""
+    if before is not None and not per_call:
+        raise TypeError("`before` runs before each call: it needs per_call")
     if args or kwargs:
         func = functools.partial(func, *args, **(kwargs or {}))
     meters = list(meters)
@@ -74,7 +85,19 @@ def timed_loop(
     else:
         _check_meters(meters, func, host)
         run = _metered(func, timer, keep_gc, meters, host)
-    return _per_call(run) if per_call else run
+    return _per_call(run, before) if per_call else run
+
+
+def carry(run, timed):
+    """Make `run`, a function that calls the loop `timed` (to run a setup around it), report what `timed` does:
+    its quantities' declarations and meters now, its last result, parts and errors after each call. A loop with no
+    meters has no parts."""
+    run.units, run.meters = getattr(timed, "units", {}), getattr(timed, "meters", [])
+    run.last, run.parts, run.errors = (
+        getattr(timed, "last", None),
+        getattr(timed, "parts", {}),
+        getattr(timed, "errors", {}),
+    )
 
 
 def _plain(func, timer, keep_gc):
@@ -205,12 +228,14 @@ def _metered(func, timer, keep_gc, meters, host):
     return run
 
 
-def _per_call(batch):
+def _per_call(batch, before=None):
     """`loops` batches of one, combined by each quantity's `aggregate`: "sum", "max" or "last"."""
 
     def run(loops):
         total, parts, errors = 0.0, {}, {}
         for _ in range(loops):
+            if before is not None:
+                before()
             total += batch(1)
             errors = {**getattr(batch, "errors", {}), **errors}
             for name, number in getattr(batch, "parts", {}).items():

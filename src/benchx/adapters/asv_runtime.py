@@ -12,7 +12,8 @@ then the class instance, then the module), `params` and `param_names`, the
 `skip_params`, and the `version` hash of the benchmark's code. It follows
 asv_runner 0.3 (discovery.py, benchmarks/_base.py, benchmarks/time.py) so that
 names, parameter strings and versions agree with what asv itself reports.
-The timing loop is `benchx_params.timed_loop`; the driver hands `time_func` to pyperf.
+The timing loop is `benchx_params.timed_loop`; the driver hands `time_func` to pyperf. A benchmark declares the
+meters of the quantities beyond wall-time as a `meters` attribute (`benchx_meters.py`, which is copied with this file).
 """
 
 import hashlib
@@ -45,6 +46,22 @@ def _load_params():
 
 
 params_ = _load_params()
+
+
+def _load_meters():
+    """benchx_meters.py, beside this file, as `_load_params` loads its sibling (which it needs loaded first)."""
+    if "benchx_meters" in sys.modules:
+        return sys.modules["benchx_meters"]
+    spec = importlib.util.spec_from_file_location(
+        "benchx_meters", os.path.join(os.path.dirname(os.path.abspath(__file__)), "benchx_meters.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["benchx_meters"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+meters_ = _load_meters()
 
 # asv's benchmark types and their `type` labels; the first whose regex matches wins.
 TYPES = (
@@ -168,6 +185,25 @@ class Benchmark:
         self.timer = _first(sources, "timer", time.perf_counter)
         self.current, self.cache, self._has_cache = (), None, False
 
+    def offered_meters(self):
+        """What the benchmark declares as its meters (a method's, then its class's, then its module's `meters`), or
+        None. A function of the parameters on a class must be a `staticmethod`: a plain one is bound to the instance."""
+        return _first(self.sources, "meters")
+
+    def _quantities(self):
+        """What the meters can report, for the listing: {name: declaration}, or, for meters that are a function of
+        the parameters, one such dict per combination of them. Read from the meters' classes, building none."""
+        offer = self.offered_meters()
+        if callable(offer) and not any(hasattr(offer, hook) for hook in params_.HOOKS):
+            count = 1
+            for values in self.raw_params:
+                count *= len(values)
+            return [
+                meters_.offered_quantities(offer, params_.combination(self.raw_params, i) if self.raw_params else ())
+                for i in range(count)
+            ]
+        return meters_.offered_quantities(offer)
+
     def describe(self) -> dict:
         """What the adapter needs to plan and record a case, as JSON."""
         declared = {
@@ -175,7 +211,12 @@ class Benchmark:
             for k, v in self.declared.items()
             if isinstance(v, (int, float, str, tuple, list))
         }
+        try:
+            offered = {"quantities": self._quantities()}
+        except Exception as error:  # the lister refuses the benchmark if it is selected, and says why
+            offered = {"meters_error": f"{type(error).__name__}: {error}"}
         return {
+            **offered,
             "name": self.name,
             "type": self.type,
             "module": self.module,
@@ -224,36 +265,41 @@ class Benchmark:
                 setup()
         return self.setup_cache()
 
-    def time_func(self, keep_gc=False, per_call=False):
+    def time_func(self, keep_gc=False, per_call=False, meters=(), host=None):
         """pyperf's time_func(loops): seconds for `loops` calls, the collector off as
         under asv unless `keep_gc`. With setup hooks, `setup_scope` says how often they run, outside
         the timed region: "call" (the default, as asv_runner >= 0.3.0: asv#966,
         asv_runner#53) before every call, so every call sees freshly set-up state;
-        "sample" (proposed in asv#1613) once per value, the calls of a value sharing it."""
-        timed = params_.timed_loop(self.func, self._args(), self.timer, keep_gc, per_call=per_call)
+        "sample" (proposed in asv#1613) once per value, the calls of a value sharing it.
+        `meters` and `host` are the loop's (`benchx_params.timed_loop`); what it reports is carried on the function
+        returned, after every call, because pyperf's recorder reads it there."""
         fresh = [True]  # the first value (or call) uses the setup the driver ran
+
+        def refresh():
+            if not fresh[0]:
+                self.teardown()
+                self.setup()
+            fresh[0] = False
+
         if not self.setups or self.declared.get("setup_scope", "call") == "sample":
+            timed = params_.timed_loop(
+                self.func, self._args(), self.timer, keep_gc, meters=meters, host=host, per_call=per_call
+            )
 
             def run(loops):
-                if self.setups and not fresh[0]:
-                    self.teardown()
-                    self.setup()
-                fresh[0] = False
-                return timed(loops)
+                if self.setups:
+                    refresh()
+                total = timed(loops)
+                params_.carry(run, timed)
+                return total
 
+            params_.carry(run, timed)
             return run
 
-        def run_isolated(loops):
-            total = 0.0
-            for _ in range(loops):
-                if not fresh[0]:
-                    self.teardown()
-                    self.setup()
-                fresh[0] = False
-                total += timed(1)
-            return total
-
-        return run_isolated
+        # Setup before every call: every call is a batch of one, whatever the order's `meter_granularity`.
+        return params_.timed_loop(
+            self.func, self._args(), self.timer, keep_gc, meters=meters, host=host, per_call=True, before=refresh
+        )
 
 
 def _benchmark(attr_name, module, klass, func, left_out=None):

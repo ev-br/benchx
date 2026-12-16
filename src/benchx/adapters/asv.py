@@ -78,8 +78,10 @@ NAME = "asv"
 CONTEXT_KEY = "asv"
 WORKLOAD_PARAMETERS = False
 SUITE_IS_SOURCE = True  # the suite is Python source, as pyperf's
-PRODUCER = {"name": "benchx/asv-adapter", "version": "0.2.0", "mapping_version": "asv-on-pyperf/v2"}
-QUANTITIES = {"wall-time": pyperf.QUANTITIES["wall-time"]}  # more with its meters (a later step)
+# 0.3.0 (v3): quantities beyond wall-time from the benchmark's `meters`.
+PRODUCER = {"name": "benchx/asv-adapter", "version": "0.3.0", "mapping_version": "asv-on-pyperf/v3"}
+QUANTITIES = pyperf.QUANTITIES
+QUANTITIES_FROM_SUITE = True  # a benchmark may declare quantities of its own: `meters`
 ENV_ALLOWLIST = pyperf.ENV_ALLOWLIST
 
 RUNTIME = Path(__file__).with_name("asv_runtime.py")
@@ -252,6 +254,7 @@ def list_cases(runnable, case_filter, env, timeout=None) -> list[str]:
         )
     cases, other, unmatched = [], {}, []
     runnable["cases"] = {}  # case id -> (benchmark name, combination index or None)
+    runnable["declared"] = {}  # the suite's quantities of its own, by name (see pyperf._declare)
     for info in listing["benchmarks"]:
         selected = [
             (case, (info["name"], index))
@@ -271,6 +274,9 @@ def list_cases(runnable, case_filter, env, timeout=None) -> list[str]:
                 f"{', '.join(map(repr, SETUP_SCOPES))}, not {scope!r}"
             )
             continue
+        if "meters_error" in info:
+            raise Unsupported(f"cannot read the meters of {info['name']}: {info['meters_error']}")
+        pyperf._declare(runnable["declared"], info["name"], info.get("quantities", {}), runnable["benchmark_dir"])
         runnable["benchmarks"][info["name"]] = info
         for case, target in selected:
             if runnable["cases"].setdefault(case, target) != target:
@@ -464,7 +470,9 @@ project = {project!r}
 if project:
     Path({facts!r}).write_text(json.dumps({{"project": rt.params_.installed(project)}}))
 try:
-    runner.bench_time_func({case!r}, bench.time_func(keep_gc={keep_gc!r}, per_call={per_call!r}))
+    chosen, host, extra = rt.meters_.worker_meters(bench.offered_meters(), {want!r}, tuple(bench.current))
+    run = bench.time_func(keep_gc={keep_gc!r}, per_call={per_call!r}, meters=chosen, host=host)
+    runner.bench_time_func({case!r}, rt.meters_.instrumented(runner, run, extra, host, {parts_dir!r}))
 finally:
     bench.teardown()
 """
@@ -511,6 +519,7 @@ def run_case(
         timeout=timeout,
         native_path=native_path,
         harness_verbosity=harness_verbosity,
+        quantities=quantities,
     )  # in a scratch directory: setup_cache's pickle is kept there
     # A worker over the benchmark's own timeout: pyperf's manager gives up with 124.
     if run["exit_status"] == PYPERF_TIMEOUT_EXIT and "timed out after" in run["stdout"].lower():
@@ -521,8 +530,8 @@ def run_case(
 explain_warnings = pyperf.explain_warnings  # the workers are pyperf's
 
 
-def _case_applied(applied: dict, plan: dict, version: str | None = None) -> dict:
-    """The protocol one case ran under, in benchx terms."""
+def _case_applied(applied: dict, plan: dict, version: str | None = None, waiting=()) -> dict:
+    """The protocol one case ran under, in benchx terms. `waiting` are the meters that change what wall-time means."""
     if plan["loops"] is not None:
         calibration = {"mode": "fixed", "n_iterations": plan["loops"]}
     else:
@@ -533,6 +542,8 @@ def _case_applied(applied: dict, plan: dict, version: str | None = None) -> dict
         asv["setup_scope"] = plan["setup_scope"]
     if version:
         asv["benchmark_version"] = version
+    if waiting:
+        asv["meters"] = list(waiting)
     return {
         **applied,
         "repetitions": {
@@ -547,7 +558,13 @@ def _case_applied(applied: dict, plan: dict, version: str | None = None) -> dict
 
 def case_protocol(applied: dict, run: dict, case: str) -> dict:
     asv = run["native"]["benchx_asv"]
-    return _case_applied(applied, asv["plan"], asv["benchmark"].get("version"))
+    waiting = next((w for d in pyperf._descriptions(run["native"], case) if (w := pyperf._waiting(d))), [])
+    return _case_applied(applied, asv["plan"], asv["benchmark"].get("version"), waiting)
+
+
+def check_quantities(runnable, quantities) -> None:
+    """`pyperf.check_declared` for an asv suite."""
+    pyperf.check_declared(runnable, quantities, str(runnable["benchmark_dir"]), NAME)
 
 
 def attempted(applied: dict) -> int:
@@ -567,7 +584,7 @@ def translate(case: str, quantities: list[str], run: dict, attempted_: int) -> l
     plan = asv["plan"]
     planned = plan["processes"] * plan["values"]
     if asv.get("skipped") is not None:
-        return pyperf.skipped(quantities, asv["skipped"]["reason"], planned)
+        return pyperf.skipped(quantities, asv["skipped"]["reason"], planned, run.get("declared"))
     return pyperf.translate(case, quantities, run, planned)
 
 

@@ -428,3 +428,37 @@ def test_last_is_the_last_calls_result_with_meters_and_with_per_call():
         run = params.timed_loop(lambda: "result", meters=[Reporter({"x": UNIT}, {"x": 1})], per_call=per_call)
         run(3)
         assert run.last == "result"
+
+
+def test_before_runs_ahead_of_every_call_outside_the_clock():
+    log, ticks = [], iter(range(100))
+
+    def timer():
+        log.append("clock")
+        return next(ticks)
+
+    run = params.timed_loop(lambda: log.append("call"), per_call=True, before=lambda: log.append("before"), timer=timer)
+    assert run(2) == 2
+    assert log == ["before", "clock", "call", "clock", "before", "clock", "call", "clock"]
+
+
+def test_before_without_per_call_is_refused_not_silently_ignored():
+    with pytest.raises(TypeError, match="needs per_call"):
+        params.timed_loop(lambda: None, before=lambda: None)
+
+
+def test_carry_makes_a_wrapper_report_what_the_loop_it_calls_reports():
+    loop = params.timed_loop(lambda: "result", meters=[Reporter({"x": UNIT}, {"x": 5})], host="cpu-time")
+
+    def wrapper(loops):
+        total = loop(loops)
+        params.carry(wrapper, loop)
+        return total
+
+    params.carry(wrapper, loop)  # at build: nothing has run, and the declarations are known
+    assert set(wrapper.units) == {"x", "cpu-time"} and wrapper.meters == loop.meters and wrapper.parts == {}
+    wrapper(2)
+    assert wrapper.parts == loop.parts and wrapper.parts["x"] == 5 and wrapper.last == "result"
+    plain = params.timed_loop(lambda: "result")  # no meters: no parts, no declarations
+    params.carry(wrapper, plain)
+    assert (wrapper.units, wrapper.meters, wrapper.parts, wrapper.errors) == ({}, [], {}, {})

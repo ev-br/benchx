@@ -387,29 +387,38 @@ REGISTRY = {cls.benchx_name: cls for cls in (TorchGpu, TorchWait, TorchPeakMemor
 # --- the worker's side
 
 
-def worker_loop(runner, func, args=(), *, offered=None, want=(), keep_gc=False, per_call=False, directory=None):
-    """The timing function a driver gives pyperf's `bench_time_func` for `func(*args)`.
-
-    `offered` is what the benchmark declares as its meters (`func.meters` for a pyperf function), `want` the quantities
-    the order asks for. The manager process only starts workers and never calls the function, so there, and when
-    nothing beyond `wall-time` is asked and nothing is declared, the loop is `timed_loop` with no meters: the plain one.
-    In a worker with meters, or `cpu-time` asked, `runner.metadata["benchx_meters"]` says, before any batch runs, which
-    meters there are and what each quantity is (pyperf keeps it with the run whatever happens at exit). With a
-    quantity beyond `wall-time` asked and a meter or the host time to measure it, each batch's numbers are kept and
-    written to `directory/<pid>.json` when the process ends, and `runner.metadata["benchx_worker"]` is that pid. With
-    nothing to measure no file is written, and the quantity is one nobody provides."""
-    if not runner.args.worker:
-        return params.timed_loop(func, args, keep_gc=keep_gc, per_call=per_call)
+def worker_meters(offered, want, args=()):
+    """What a worker measures: (meters, host, extra). `offered` is what the benchmark declares as its meters, `want`
+    the quantities the order asks for, `args` the case's parameter values. `extra` is what is asked beyond `wall-time`,
+    `host` is "cpu-time" when that is asked, and the meters are those `select` keeps for them."""
     extra = set(want) - {"wall-time"}
     host = "cpu-time" if "cpu-time" in extra else None
-    chosen = select(offered, extra, args=args, host=host, known=BUILT_IN)
-    run = params.timed_loop(func, args, keep_gc=keep_gc, per_call=per_call, meters=chosen, host=host)
-    if chosen or host:
+    return select(offered, extra, args=args, host=host, known=BUILT_IN), host, extra
+
+
+def instrumented(runner, run, extra, host, directory):
+    """`run`, the loop a worker gives pyperf's `bench_time_func`, made to say what it measures: with meters, or the host
+    time, `runner.metadata["benchx_meters"]` describes them before any batch runs (pyperf keeps it with the run
+    whatever happens at exit). With a quantity beyond `wall-time` asked as well, each batch's numbers are kept and
+    written to `directory/<pid>.json` when the process ends, and `runner.metadata["benchx_worker"]` is that pid. With
+    nothing to measure no file is written, and the quantity is one nobody provides."""
+    if getattr(run, "meters", None) or host:
         runner.metadata["benchx_meters"] = json.dumps(description(run), sort_keys=True)
-        if extra:  # there is something to keep: with no meter and no host time the loop is the plain one
+        if extra:
             runner.metadata["benchx_worker"] = str(os.getpid())
             run = record(run, directory)
     return run
+
+
+def worker_loop(runner, func, args=(), *, offered=None, want=(), keep_gc=False, per_call=False, directory=None):
+    """The timing function a driver gives pyperf's `bench_time_func` for `func(*args)`. The manager process only starts
+    workers and never calls the function, so there, and when nothing beyond `wall-time` is asked and nothing is
+    declared, the loop is `timed_loop` with no meters: the plain one."""
+    if not runner.args.worker:
+        return params.timed_loop(func, args, keep_gc=keep_gc, per_call=per_call)
+    chosen, host, extra = worker_meters(offered, want, args)
+    run = params.timed_loop(func, args, keep_gc=keep_gc, per_call=per_call, meters=chosen, host=host)
+    return instrumented(runner, run, extra, host, directory)
 
 
 # --- what a result and a worker say about the meters
