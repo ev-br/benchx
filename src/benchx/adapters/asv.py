@@ -153,6 +153,8 @@ def protocol(precision: dict) -> tuple[dict, dict]:
         "gc": invocation["gc"],
         "environment": "inherit-all",
     }
+    if precision.get("meter_granularity") == "call":  # only then: the default adds nothing, so no series splits
+        applied["meter_granularity"] = invocation["meter_granularity"] = "call"
     if calibration:
         applied["calibration"] = calibration
     if warmup:
@@ -462,7 +464,7 @@ project = {project!r}
 if project:
     Path({facts!r}).write_text(json.dumps({{"project": rt.params_.installed(project)}}))
 try:
-    runner.bench_time_func({case!r}, bench.time_func(keep_gc={keep_gc!r}))
+    runner.bench_time_func({case!r}, bench.time_func(keep_gc={keep_gc!r}, per_call={per_call!r}))
 finally:
     bench.teardown()
 """
@@ -483,6 +485,7 @@ def run_case(runnable, case, invocation, env, timeout, native_path, env_names=No
         "index": index,
         "has_cache": bool(info["setup_cache_key"]),
         "keep_gc": invocation["gc"] == "enabled",
+        "per_call": invocation.get("meter_granularity") == "call",
     }
     run = pyperf.run_driver(
         "asv",

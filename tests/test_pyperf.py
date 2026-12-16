@@ -605,6 +605,21 @@ def test_the_collector_is_off_while_calls_are_timed(tmp, tree):
     assert doc["coordinates"]["protocol"]["gc"] == "disabled"
 
 
+def test_the_orders_meter_granularity_call_times_every_call_as_a_batch_of_one(tmp, tree):
+    (tree / "mod.py").write_text(
+        "import sys\n\ndef f():\n    count, frame = 0, sys._getframe()\n    while frame:\n"
+        "        count += frame.f_code.co_name == 'run' and frame.f_code.co_filename.endswith('benchx_params.py')\n"
+        "        frame = frame.f_back\n    if count != 2:\n        raise RuntimeError(f'timed by {count} loops')\n"
+    )
+    default, call = pyperf_order(tree, "gran-default"), pyperf_order(tree, "gran-call")
+    call["precision"]["meter_granularity"] = "call"
+    (batch,), (each,) = run_order(tmp, default, "gran-default"), run_order(tmp, call, "gran-call")
+    assert outcome(batch)["status"] == "error"  # by default the loop is one frame above the call, not two
+    assert outcome(each)["status"] == "success"
+    assert each["coordinates"]["protocol"]["meter_granularity"] == "call"
+    assert "meter_granularity" not in batch["coordinates"]["protocol"]  # the default adds nothing: no series splits
+
+
 def test_the_orders_gc_enabled_leaves_the_collector_as_found(tmp, tree):
     (tree / "mod.py").write_text(
         "import gc\n\ndef f():\n    if not gc.isenabled():\n        raise RuntimeError('the collector was off')\n"

@@ -424,10 +424,7 @@ What the follow-up adds, and where (read, not run):
    `peak-rss`). Tests from `08`, `07`, `13`.
 3. **`precision.meter_granularity`:** schema entry; `protocol()` of the pyperf, asv,
    pytest-benchmark adapters and the three `invocation["gc"]` readers (§3.2); gbench's
-   refusal; the `docs/benchx.md` paragraph with design §5's table. Existing tests and
-   text that change: `tests/test_config.py:79` and `tests/test_pyperf.py:451` assert that
-   the pyperf family refuses `cpu-time` (they test the static table of §3.6, which
-   changes); the `--quantity` help says only google-benchmark reports it (`cli.py:1312`).
+   refusal; the `docs/benchx.md` paragraph with design §5's table.
 4. **`run_case` takes `quantities`** (runner, `base.py` docstring, the four adapters, a
    default for the tests; §3.3).
 5. **pyperf adapter:** one function in the standalone module that the three drivers call
@@ -439,7 +436,11 @@ What the follow-up adds, and where (read, not run):
    `protocol.<adapter>.meters` (§3.7); bump `PRODUCER` and `mapping_version` of the
    pyperf, asv and pytest adapters (`pyperf.py:70`, `asv.py:81`, `pytestbench.py:50`);
    the three static-name checks (`config.py:225`, `runner.py:111`, `session.py:274`);
-   `runner.py:669-680` (§3.10). Tests from `04`.
+   `runner.py:669-680` (§3.10). Existing tests and text that change with the static table
+   of §3.6, here and not earlier because nothing reports `cpu-time` before:
+   `tests/test_config.py:79` and `tests/test_pyperf.py:451` assert that the pyperf family
+   refuses `cpu-time`; the `--quantity` help says only google-benchmark reports it
+   (`cli.py:1312`). Tests from `04`.
 6. **asv:** the DRIVER calls that function with `host` and `want`; `time_func` passes
    `meters` and `per_call` and carries `parts`, `errors`, `units`, `meters` on both
    callables it returns.

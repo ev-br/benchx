@@ -86,6 +86,8 @@ def protocol(precision: dict) -> tuple[dict, list[str]]:
         problems.append(f"unknown warmup mode: {warmup['mode']}")
     if "gc" in precision:
         problems.append("google-benchmark has no garbage collector: precision.gc is for pyperf and asv")
+    if "meter_granularity" in precision:
+        problems.append("google-benchmark has no meters: precision.meter_granularity is for pyperf and asv")
     if problems:
         raise Unsupported(*problems)
     return applied, flags

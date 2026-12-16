@@ -201,6 +201,29 @@ def test_a_collector_policy_the_schema_does_not_know_is_refused(tmp_path):
         config.load(tmp_path)
 
 
+@pytest.mark.parametrize("value", ["batch", "call"])
+def test_a_meter_granularity_of_the_schema_is_accepted_and_any_other_is_refused(tmp_path, value):
+    def load(granularity):
+        document = {
+            "schema_version": "benchx/config/0.1.0",
+            "adapter": {"name": "pyperf", "precision": {"meter_granularity": granularity}},
+        }
+        (tmp_path / "benchx.conf.json").write_text(json.dumps(document))
+        return config.load(tmp_path)
+
+    assert load(value)
+    with pytest.raises(config.ConfigError, match="meter_granularity"):
+        load("every-call")
+
+
+def test_google_benchmark_has_no_meters_to_configure():
+    from benchx.adapters import gbench
+    from benchx.adapters.base import Unsupported
+
+    with pytest.raises(Unsupported, match="no meters"):
+        gbench.protocol({"repetitions": 3, "meter_granularity": "call"})
+
+
 def test_google_benchmark_has_no_collector_to_configure():
     from benchx.adapters import gbench
     from benchx.adapters.base import Unsupported

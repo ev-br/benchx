@@ -102,6 +102,10 @@ def test_flags_become_precision_and_overrides():
     precision = harnesses.ASV.flags_to_precision(processes=3, values=4, loops=5, warmups=0)
     applied, invocation = asv.protocol(precision)
     assert invocation == {"processes": 3, "values": 4, "loops": 5, "min_time": None, "warmups": 0, "gc": "disabled"}
+    assert "meter_granularity" not in applied  # only a non-default setting is part of the protocol
+    each_applied, each = asv.protocol({**precision, "meter_granularity": "call"})
+    assert each_applied["meter_granularity"] == each["meter_granularity"] == "call"
+    assert "meter_granularity" not in asv.protocol({**precision, "meter_granularity": "batch"})[0]
     assert applied["repetitions"]["levels"] == [{"unit": "process", "n": 3}, {"unit": "value", "n": 4}]
     assert asv.protocol(asv.default_precision())[1] == {
         "processes": 2,
@@ -618,6 +622,31 @@ def test_the_collector_is_off_while_calls_are_timed(suite):
     (doc,) = results(suite, "gc").values()
     assert doc["measurement"]["status"] == "success"
     assert doc["coordinates"]["protocol"]["gc"] == "disabled"
+
+
+def test_the_config_files_meter_granularity_call_times_every_call_as_a_batch_of_one(suite):
+    (suite / "benchmarks" / "gran_probe.py").write_text(
+        "import sys\n\nclass Granularity:\n    def time_each(self):\n"
+        "        count, frame = 0, sys._getframe()\n        while frame:\n"
+        "            count += frame.f_code.co_name == 'run' and frame.f_code.co_filename.endswith('benchx_params.py')\n"
+        "            frame = frame.f_back\n"
+        "        if count != 2:\n            raise RuntimeError(f'timed by {count} loops')\n"
+    )
+    assert cli.main([*ASV, "--filter", "Granularity", "--run-key", "batch", "--no-ingest", *FAST]) == cli.EXIT_OK
+    (suite / "benchx.conf.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "benchx/config/0.1.0",
+                "adapter": {"name": "asv", "precision": {"meter_granularity": "call"}},
+            }
+        )
+    )
+    assert cli.main([*ASV, "--filter", "Granularity", "--run-key", "call", "--no-ingest", *FAST]) == cli.EXIT_OK
+    (batch,), (each,) = results(suite, "batch").values(), results(suite, "call").values()
+    assert batch["measurement"]["status"] == "error"  # by default the loop is one frame above the call, not two
+    assert each["measurement"]["status"] == "success"
+    assert each["coordinates"]["protocol"]["meter_granularity"] == "call"
+    assert "meter_granularity" not in batch["coordinates"]["protocol"]  # the default adds nothing: no series splits
 
 
 def test_the_config_files_gc_enabled_leaves_the_collector_as_found(suite):

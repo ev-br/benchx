@@ -341,6 +341,40 @@ def test_the_collector_is_off_while_calls_are_timed_and_on_in_setup(suite):
     assert message == "RuntimeError: the collector was off"
 
 
+GRANULARITY = textwrap.dedent("""
+    import sys
+
+    def test_plain(benchmark):
+        def f():
+            count, frame = 0, sys._getframe()
+            while frame:
+                count += frame.f_code.co_name == "run" and frame.f_code.co_filename.endswith("benchx_params.py")
+                frame = frame.f_back
+            if count != 2:
+                raise RuntimeError(f"timed by {count} loops")
+        benchmark(f)
+""")
+
+
+def test_the_config_files_meter_granularity_call_times_every_call_as_a_batch_of_one(suite):
+    (suite / "benchmarks" / "test_bm.py").write_text(GRANULARITY)
+    assert cli.main([*PB, "--tree", str(suite), "--run-key", "batch", "--no-ingest", *FAST]) == cli.EXIT_OK
+    (suite / "benchx.conf.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "benchx/config/0.1.0",
+                "adapter": {"name": "pytest-benchmark", "precision": {"meter_granularity": "call"}},
+            }
+        )
+    )
+    assert cli.main([*PB, "--tree", str(suite), "--run-key", "call", "--no-ingest", *FAST]) == cli.EXIT_OK
+    (batch,), (each,) = results(suite, "batch").values(), results(suite, "call").values()
+    assert batch["measurement"]["status"] == "error"  # by default the loop is one frame above the call, not two
+    assert each["measurement"]["status"] == "success"
+    assert each["coordinates"]["protocol"]["meter_granularity"] == "call"
+    assert "meter_granularity" not in batch["coordinates"]["protocol"]  # the default adds nothing: no series splits
+
+
 def test_the_config_files_gc_enabled_leaves_the_collector_as_found(suite):
     (suite / "benchmarks" / "test_bm.py").write_text(COLLECTOR)
     (suite / "benchx.conf.json").write_text(

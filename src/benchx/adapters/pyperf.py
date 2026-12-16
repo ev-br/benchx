@@ -148,7 +148,10 @@ def protocol(precision: dict) -> tuple[dict, dict]:
         "gc": precision.get("gc", DEFAULTS["gc"]),
         "environment": "inherit-all",
     }
-    return applied, {"flags": flags, "gc": applied["gc"]}
+    invocation = {"flags": flags, "gc": applied["gc"]}
+    if precision.get("meter_granularity") == "call":  # only then: the default adds nothing, so no series splits
+        applied["meter_granularity"] = invocation["meter_granularity"] = "call"
+    return applied, invocation
 
 
 def _which_python(env: dict) -> str | None:
@@ -341,7 +344,7 @@ args = ()
 if index is not None:
     values, _, _ = params.normalize(getattr(func, "params", []), getattr(func, "param_names", []))
     args = params.combination(values, index)
-runner.bench_time_func({case!r}, params.timed_loop(func, args, keep_gc={keep_gc!r}))
+runner.bench_time_func({case!r}, params.timed_loop(func, args, keep_gc={keep_gc!r}, per_call={per_call!r}))
 """
 
 
@@ -455,6 +458,7 @@ def run_case(runnable, case, invocation, env, timeout, native_path, env_names=No
             index=index,
             params=str(params.resolve()),
             keep_gc=invocation["gc"] == "enabled",
+            per_call=invocation.get("meter_granularity") == "call",
             project=runnable.get("project") or "",
             facts=str(facts.resolve()),
         )

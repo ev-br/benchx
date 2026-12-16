@@ -187,7 +187,7 @@ sys.modules["benchx_pytest_runtime"] = rt
 spec.loader.exec_module(rt)
 
 facts = {{}}
-status = rt.run_case(runner, {root!r}, {case!r}, {skipped!r}, facts, keep_gc={keep_gc!r})
+status = rt.run_case(runner, {root!r}, {case!r}, {skipped!r}, facts, keep_gc={keep_gc!r}, per_call={per_call!r})
 project = {project!r}
 if project:  # after the suite's own imports
     facts["project"] = rt.params_.installed(project)
@@ -204,7 +204,11 @@ def run_case(runnable, case, invocation, env, timeout, native_path, env_names=No
         "pytest",
         RUNTIME,
         DRIVER,
-        {"root": str(runnable["root"]), "keep_gc": invocation["gc"] == "enabled"},
+        {
+            "root": str(runnable["root"]),
+            "keep_gc": invocation["gc"] == "enabled",
+            "per_call": invocation.get("meter_granularity") == "call",
+        },
         {"benchmark": runnable["cases"][case]},
         runnable=runnable,
         case=case,

@@ -116,7 +116,7 @@
       }
     },
     "precision": {
-      "description": "Harness-neutral precision settings, spelled per the result schema's Appendix B (protocol.{repetitions,calibration,warmup,gc}).",
+      "description": "Harness-neutral precision settings, spelled per the result schema's Appendix B (protocol.{repetitions,calibration,warmup,gc,meter_granularity}).",
       "type": "object",
       "additionalProperties": false,
       "required": ["repetitions"],
@@ -177,6 +177,10 @@
         "gc": {
           "description": "The garbage collector while timed calls run (protocol.gc): 'disabled' (the default) or 'enabled'. A harness without a collector refuses it.",
           "enum": ["disabled", "enabled"]
+        },
+        "meter_granularity": {
+          "description": "Whether the meters (the quantities beyond wall-time, such as gpu-time) run once per batch of calls ('batch', the default) or around every call ('call'): a batch of one call, each quantity combined by its aggregate. Recorded in protocol.meter_granularity only for 'call'. A harness without meters refuses it.",
+          "enum": ["batch", "call"]
         }
       }
     },

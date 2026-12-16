@@ -221,6 +221,14 @@ of calls. The garbage collector is off while they run, as asv and `timeit` time;
 `adapter.precision.gc` in `benchx.conf.json` (`"disabled"`, the default, or `"enabled"`)
 sets it, and `protocol.gc` records it.
 
+`adapter.precision.meter_granularity` (`"batch"`, the default, or `"call"`) sets whether the
+loop reads the clock once around a whole batch of calls or around each call by itself, adding
+the times up. Each call then costs two clock readings more, which short functions show.
+`protocol.meter_granularity` records it only when it is `"call"`, so results measured as before
+keep their series. An asv benchmark with a `setup` method (`setup_scope` `"call"`) and a
+pytest-benchmark `pedantic(setup=…)` already time every call by itself. google-benchmark
+refuses the setting.
+
 `bx bench MODULE.py [FUNCTION …]` is the shorthand for the quickest case, timing a few
 functions: the module's git checkout is the target, its path the suite, and the
 functions are exact case names. `bx compare` takes the same shorthand for each target when
