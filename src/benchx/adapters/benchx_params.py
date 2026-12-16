@@ -9,7 +9,7 @@ A benchmark declares `params` (one list of values per parameter, or a single fla
 and `param_names`. One combination of values is one case, in `itertools.product` order,
 and a value is recorded as the string `stable_repr` gives, as asv does.
 
-It also holds `timed_loop`, the loop the adapters time calls with.
+It also holds `timed_loop`, the loop the adapters time calls with, and the meters' contract (its docstring).
 """
 
 import functools
@@ -17,6 +17,7 @@ import gc
 import hashlib
 import inspect
 import itertools
+import math
 import re
 import textwrap
 import time
@@ -34,15 +35,50 @@ def stable_repr(obj) -> str:
     return text
 
 
-def timed_loop(func, args=(), timer=time.perf_counter, keep_gc=False, kwargs=None):
+HOOKS = ("begin", "stop", "wait", "read")
+AGGREGATES = ("sum", "max", "last")
+RESERVED = ("wall-time", "cpu-time")  # the loop's own quantity names
+HOST_TIME = {"unit": "s", "direction": "lower-is-better", "aggregate": "sum"}
+
+
+def timed_loop(
+    func, args=(), timer=time.perf_counter, keep_gc=False, kwargs=None, meters=(), host=None, per_call=False
+):
     """pyperf's `time_func(loops)` for `func(*args, **kwargs)`: one clock reading before and one after a
     batch of calls, as pyperf's `bench_func` does, with the collector off while they run unless `keep_gc`.
     What the last call returned is `run.last`, set once the clock has stopped: the loop stores nothing
     at the other calls, so a very fast function reads no slower for it. The arguments are bound once with
-    `functools.partial`; a call without any is a plain call, which a `partial` would make slower."""
+    `functools.partial`; a call without any is a plain call, which a `partial` would make slower.
+
+    With no `meters` and no `host`, that is all, and the loop is the one pyperf's `bench_func` has. A meter is an
+    instance with up to four methods and a `quantities` dict ({name: {"unit": ..., "direction": ..., "aggregate":
+    ...}}); the loop calls them at fixed points around the batch:
+
+        begin()                 before the clock starts; returns a state
+        stop(state, value)      right after the last call, inside the clock: queue a device clock's end marker
+        wait(state, value)      after every `stop`, inside the clock: block until the work is done
+        read(state, value)      after the clock stopped: {quantity: number}; `value` is what the last call returned
+
+    `begin` and `read` run in list order, `stop` and `wait` in reverse order, every `stop` before any `wait`. A
+    meter may also have `bind(call)`, called once, here, with the function the loop calls. What the meters
+    reported is `run.parts`, a {quantity: number} for the batch; an error in a `read` is in `run.errors` for that
+    meter's quantities only, and the clock's value stands. `host` is the name for the time from the first call to
+    the end of the last, read before any `stop` or `wait`; asked for, it is reported whether or not a meter waits
+    (with none it is the wall time). `per_call` runs `loops` batches of one, combining each quantity by its
+    `aggregate` ("sum", "max" or "last"). `run.units` is the declarations, `run.meters` the meters."""
     if args or kwargs:
         func = functools.partial(func, *args, **(kwargs or {}))
+    meters = list(meters)
+    if not meters and not host:  # under per_call a case with no meters runs as batches of one too
+        run = _plain(func, timer, keep_gc)
+    else:
+        _check_meters(meters, func, host)
+        run = _metered(func, timer, keep_gc, meters, host)
+    return _per_call(run) if per_call else run
 
+
+def _plain(func, timer, keep_gc):
+    # The loop as it was before meters: `tests/test_timed_loop_plain.py` compares its code with the original's.
     def run(loops):
         local_func, local_timer = func, timer  # fast locals, as in pyperf's loop
         enabled = gc.isenabled()
@@ -66,6 +102,130 @@ def timed_loop(func, args=(), timer=time.perf_counter, keep_gc=False, kwargs=Non
                 gc.enable()
 
     run.last = None  # until a batch has run
+    return run
+
+
+def _declared(meter) -> dict:
+    """The meter's quantities with their defaults filled in, checked: a unit is required (a result needs one), a
+    direction is lower-is-better, an aggregate is the last call's."""
+    out = {}
+    for name, declaration in getattr(meter, "quantities", {}).items():
+        if not declaration.get("unit"):
+            raise TypeError(f"{name!r}: a quantity needs a unit")
+        out[name] = {"direction": "lower-is-better", "aggregate": "last", **declaration}
+        if out[name]["aggregate"] not in AGGREGATES:
+            raise TypeError(f"{name!r}: aggregate must be one of {AGGREGATES}")
+    return out
+
+
+def _check_meters(meters, func, host):
+    """Refuse what would time the launches only, or fail at the first batch inside the worker; call `bind`."""
+    names = set(RESERVED) | ({host} if host else set())
+    for meter in meters:
+        if isinstance(meter, type):
+            raise TypeError(f"give an instance of {meter.__name__}, not the class")
+        bind = getattr(meter, "bind", None)
+        if callable(bind):
+            bind(func)
+        if not any(callable(getattr(meter, hook, None)) for hook in HOOKS):
+            # a bare function (`device.synchronize`) or a misspelled method would otherwise time the launches only
+            raise TypeError(
+                f"a meter needs a begin(), stop(state, value), wait(state, value) or read(state, value) "
+                f"method, got {meter!r}"
+            )
+        if callable(getattr(meter, "read", None)) and not getattr(meter, "quantities", {}):
+            raise TypeError(f"{meter!r} has a read() and no quantities: say what it reports")
+        for name in _declared(meter):
+            if name in names:
+                raise TypeError(f"{name!r} is reported twice or is the loop's own name")
+            names.add(name)
+
+
+def _number(name, value):
+    if hasattr(value, "item"):  # a numpy scalar: json cannot write one
+        value = value.item()
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise TypeError(f"{name}: {value!r} is not a finite number")
+    return value
+
+
+def _metered(func, timer, keep_gc, meters, host):
+    indexed = list(enumerate(meters))
+    begins = [(i, m.begin) for i, m in indexed if callable(getattr(m, "begin", None))]
+    stops = [(i, m.stop) for i, m in reversed(indexed) if callable(getattr(m, "stop", None))]
+    waits = [(i, m.wait) for i, m in reversed(indexed) if callable(getattr(m, "wait", None))]
+    reads = [(i, m.read) for i, m in indexed if callable(getattr(m, "read", None))]
+    declared = [_declared(m) for m in meters]
+    units = {name: dict(decl) for each in declared for name, decl in each.items()}
+    if host:
+        units[host] = dict(HOST_TIME)
+
+    def run(loops):
+        local_func, local_timer = func, timer
+        enabled = gc.isenabled()
+        if not keep_gc:
+            gc.disable()
+        try:
+            run.last = None  # what the previous batch returned is not held while this one is measured
+            states = [None] * len(meters)
+            for i, begin in begins:  # not timed
+                states[i] = begin()
+            calls = range(loops - 1)
+            start = local_timer()
+            for _ in calls:
+                local_func()
+            value = local_func()
+            elapsed = local_timer() - start  # when nothing stops or waits, this is the wall time
+            issued = elapsed  # the host's time to issue the calls, before any stop or wait
+            if stops or waits:
+                for i, stop in stops:  # every stop before any wait: an end marker must queue before anything blocks
+                    stop(states[i], value)
+                for i, wait in waits:
+                    wait(states[i], value)
+                elapsed = local_timer() - start
+            run.last = value
+            parts, errors = ({host: issued} if host else {}), {}
+            for i, read in reads:  # after the clock stopped
+                try:
+                    got = read(states[i], value) or {}
+                    if set(got) - set(declared[i]):
+                        raise TypeError(f"reported {sorted(set(got) - set(declared[i]))}, which it did not declare")
+                    if set(declared[i]) - set(got):
+                        raise TypeError(f"did not report {sorted(set(declared[i]) - set(got))}")
+                    parts.update({name: _number(name, number) for name, number in got.items()})
+                except Exception as ex:  # this meter's quantities fail; the batch, and its wall time, stand
+                    errors.update({name: f"{type(ex).__name__}: {ex}" for name in declared[i]})
+            run.parts, run.errors = parts, errors
+            return elapsed
+        finally:
+            if enabled:
+                gc.enable()
+
+    run.last, run.parts, run.errors, run.units, run.meters = None, {}, {}, units, meters
+    return run
+
+
+def _per_call(batch):
+    """`loops` batches of one, combined by each quantity's `aggregate`: "sum", "max" or "last"."""
+
+    def run(loops):
+        total, parts, errors = 0.0, {}, {}
+        for _ in range(loops):
+            total += batch(1)
+            errors = {**getattr(batch, "errors", {}), **errors}
+            for name, number in getattr(batch, "parts", {}).items():
+                how = batch.units[name]["aggregate"]
+                if name not in parts or how == "last":
+                    parts[name] = number
+                elif how == "sum":
+                    parts[name] += number
+                else:
+                    parts[name] = max(parts[name], number)
+        run.last, run.parts, run.errors = batch.last, {n: v for n, v in parts.items() if n not in errors}, errors
+        return total
+
+    run.last, run.parts, run.errors = None, {}, {}
+    run.units, run.meters = getattr(batch, "units", {}), getattr(batch, "meters", [])
     return run
 
 
