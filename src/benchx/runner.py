@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import __version__, adapters, collectors, core, log, snapshot
 from . import target as target_mod
-from .adapters.base import Unsupported, no_cases
+from .adapters.base import Unsupported, no_cases, unreported
 from .core import Refusal, Rejected
 from .projection import said
 
@@ -108,7 +108,7 @@ def check(order: dict) -> Iterator[Refusal]:
     if adapter is not None:
         if "workload_parameters" in order and not adapter.WORKLOAD_PARAMETERS:
             yield Refusal(f"{adapter.NAME} takes no workload_parameters")
-        unknown = set(order["quantities"]) - set(adapter.QUANTITIES)
+        unknown = unreported(adapter, order["quantities"])
         if unknown:
             yield Refusal(f"quantities not supported: {sorted(unknown)}")
     for field, what in DEFERRED.items():
@@ -449,6 +449,8 @@ def run(order_path, out_dir, allow_collectors=False) -> dict:
         cases = adapter.list_cases(
             runnable, order["suites"][0].get("filter"), child_env, timeout=order["timeouts"]["order_s"]
         )
+        if hasattr(adapter, "check_quantities"):  # a suite may declare quantities of its own
+            adapter.check_quantities(runnable, order["quantities"])
     except Unsupported as e:
         _refuse(e.problems)
     logger.info("listed %d case(s) in %.1f s", len(cases), time.monotonic() - listing_started)

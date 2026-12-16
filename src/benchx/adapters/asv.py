@@ -79,7 +79,7 @@ CONTEXT_KEY = "asv"
 WORKLOAD_PARAMETERS = False
 SUITE_IS_SOURCE = True  # the suite is Python source, as pyperf's
 PRODUCER = {"name": "benchx/asv-adapter", "version": "0.2.0", "mapping_version": "asv-on-pyperf/v2"}
-QUANTITIES = pyperf.QUANTITIES
+QUANTITIES = {"wall-time": pyperf.QUANTITIES["wall-time"]}  # more with its meters (a later step)
 ENV_ALLOWLIST = pyperf.ENV_ALLOWLIST
 
 RUNTIME = Path(__file__).with_name("asv_runtime.py")

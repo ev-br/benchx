@@ -61,6 +61,52 @@ def _make(cls):
     return make() if make else cls()
 
 
+def _items(declared, registry, args):
+    """What a benchmark declares, as a list of (meter or registry class, whether it is a registry class)."""
+    if declared is None:
+        declared = []
+    elif callable(declared) and not any(hasattr(declared, hook) for hook in params.HOOKS):
+        declared = declared(*args)
+    if not isinstance(declared, (list, tuple)):
+        declared = [declared]
+    items = []
+    for item in declared:
+        if isinstance(item, str):
+            if item not in registry:
+                raise TypeError(
+                    f"unknown meter {item!r}: benchx's are {sorted(registry)}; any other meter is an object"
+                )
+            items.append((registry[item], True))
+        elif isinstance(item, dict):
+            items += [(meter, False) for meter in from_results(item)]
+        else:
+            items.append((item, False))
+    return items
+
+
+def _check_known(name, declaration, known):
+    """A built-in name with another unit or aggregate than the adapter's is refused."""
+    for key in ("unit", "aggregate"):
+        if known and name in known and declaration[key] != {"aggregate": "last", **known[name]}[key]:
+            raise TypeError(f"{name!r}: {key} {declaration[key]!r}, the adapter's is {known[name][key]!r}")
+
+
+def offered_quantities(declared, args=(), registry=None, known=BUILT_IN):
+    """What the meters a benchmark declares can report, {name: declaration}, read from their `quantities` without
+    building any: the listing runs the benchmark's declaration and nothing else of it. A name declared twice must be
+    declared the same, and a built-in one (`known`) with the unit and aggregate the adapter gives it, as `select`
+    checks."""
+    found = {}
+    for meter, _ in _items(declared, REGISTRY if registry is None else registry, args):
+        for name, declaration in params._declared(meter).items():
+            if name in params.RESERVED:
+                raise TypeError(f"{name!r} is the loop's own name: no meter reports it")
+            _check_known(name, declaration, known)
+            if found.setdefault(name, declaration) != declaration:
+                raise TypeError(f"{name!r} is declared twice, differently: {found[name]} and {declaration}")
+    return found
+
+
 def select(declared, want, registry=None, args=(), host="cpu-time", known=None):
     """The meters to run for the quantities asked for besides wall-time (`want`, a set of names).
 
@@ -77,24 +123,7 @@ def select(declared, want, registry=None, args=(), host="cpu-time", known=None):
     of them with another unit or aggregate is refused, so that a number in milliseconds is never labelled seconds."""
     if registry is None:
         registry = REGISTRY
-    if declared is None:
-        declared = []
-    elif callable(declared) and not any(hasattr(declared, hook) for hook in params.HOOKS):
-        declared = declared(*args)
-    if not isinstance(declared, (list, tuple)):
-        declared = [declared]
-    items = []  # (meter or registry class, whether it is a registry class)
-    for item in declared:
-        if isinstance(item, str):
-            if item not in registry:
-                raise TypeError(
-                    f"unknown meter {item!r}: benchx's are {sorted(registry)}; any other meter is an object"
-                )
-            items.append((registry[item], True))
-        elif isinstance(item, dict):
-            items += [(meter, False) for meter in from_results(item)]
-        else:
-            items.append((item, False))
+    items = _items(declared, registry, args)
     kept = [(m, reg) for m, reg in items if _always(m) or set(m.quantities) & want]
     provided = {name for m, _ in kept for name in getattr(m, "quantities", {})}
     auto = []
@@ -106,9 +135,7 @@ def select(declared, want, registry=None, args=(), host="cpu-time", known=None):
     chosen = []
     for meter, from_registry in auto + kept:
         for name, declaration in params._declared(meter).items():
-            for key in ("unit", "aggregate"):
-                if known and name in known and declaration[key] != {"aggregate": "last", **known[name]}[key]:
-                    raise TypeError(f"{name!r}: {key} {declaration[key]!r}, the adapter's is {known[name][key]!r}")
+            _check_known(name, declaration, known)
         instance = _make(meter) if from_registry else meter
         if instance is not None:
             chosen.append(instance)
@@ -367,8 +394,9 @@ def worker_loop(runner, func, args=(), *, offered=None, want=(), keep_gc=False, 
     nothing beyond `wall-time` is asked and nothing is declared, the loop is `timed_loop` with no meters: the plain one.
     In a worker with meters, or `cpu-time` asked, `runner.metadata["benchx_meters"]` says, before any batch runs, which
     meters there are and what each quantity is (pyperf keeps it with the run whatever happens at exit). With a
-    quantity beyond `wall-time` asked, each batch's numbers are kept and written to `directory/<pid>.json` when the
-    process ends, and `runner.metadata["benchx_worker"]` is that pid."""
+    quantity beyond `wall-time` asked and a meter or the host time to measure it, each batch's numbers are kept and
+    written to `directory/<pid>.json` when the process ends, and `runner.metadata["benchx_worker"]` is that pid. With
+    nothing to measure no file is written, and the quantity is one nobody provides."""
     if not runner.args.worker:
         return params.timed_loop(func, args, keep_gc=keep_gc, per_call=per_call)
     extra = set(want) - {"wall-time"}
@@ -377,9 +405,9 @@ def worker_loop(runner, func, args=(), *, offered=None, want=(), keep_gc=False, 
     run = params.timed_loop(func, args, keep_gc=keep_gc, per_call=per_call, meters=chosen, host=host)
     if chosen or host:
         runner.metadata["benchx_meters"] = json.dumps(description(run), sort_keys=True)
-    if extra:
-        runner.metadata["benchx_worker"] = str(os.getpid())
-        run = record(run, directory)
+        if extra:  # there is something to keep: with no meter and no host time the loop is the plain one
+            runner.metadata["benchx_worker"] = str(os.getpid())
+            run = record(run, directory)
     return run
 
 

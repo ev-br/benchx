@@ -27,7 +27,7 @@ from . import adapters, config, harnesses, log, orders, runner, snapshot
 from . import compare as compare_mod
 from . import target as target_mod
 from .adapters import benchx_params
-from .adapters.base import Unsupported, parametrized_workload
+from .adapters.base import Unsupported, parametrized_workload, unreported
 from .errors import SessionError
 from .identity import normalize_remote
 
@@ -271,7 +271,7 @@ def _harness(adapter, flags, file_precision=None, quantities=None) -> tuple:
             " | ".join(str(problem) for problem in e.problems),
         )
         raise SessionError("; ".join(str(problem) for problem in e.problems)) from None
-    unknown = sorted(set(quantities or ()) - set(adapters.get(harness.name).QUANTITIES))
+    unknown = unreported(adapters.get(harness.name), quantities or ())
     if unknown:
         raise SessionError(f"{harness.name} does not report {', '.join(unknown)}")
     return harness, precision

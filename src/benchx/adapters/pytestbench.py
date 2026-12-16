@@ -48,7 +48,7 @@ CONTEXT_KEY = "pytest_benchmark"
 WORKLOAD_PARAMETERS = False
 SUITE_IS_SOURCE = True
 PRODUCER = {"name": "benchx/pytest-benchmark-adapter", "version": "0.1.0", "mapping_version": "pytest-on-pyperf/v1"}
-QUANTITIES = pyperf.QUANTITIES
+QUANTITIES = {"wall-time": pyperf.QUANTITIES["wall-time"]}  # more with its meters (a later step)
 ENV_ALLOWLIST = pyperf.ENV_ALLOWLIST
 
 MESSAGE = "benchx: "  # how the runtime starts the line on stderr that says why a case failed

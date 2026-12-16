@@ -1309,7 +1309,8 @@ def _add_target_options(parser, command):
         "--quantity",
         metavar="NAMES",
         help=f"comma-separated, collected in one run (default: adapter.quantities, else "
-        f"{', '.join(config_mod.DEFAULTS['adapter.quantities'])}); google-benchmark also reports cpu-time",
+        f"{', '.join(config_mod.DEFAULTS['adapter.quantities'])}); google-benchmark and pyperf also report cpu-time, "
+        "and pyperf the others its meters give (gpu-time, peak-rss, gpu-peak-memory) and any a benchmark declares",
     )
     parser.add_argument(
         "-e",

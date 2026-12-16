@@ -449,7 +449,8 @@ def test_pyperf_must_be_importable_or_the_order_is_refused(tmp, tree, monkeypatc
 @pytest.mark.parametrize(
     "change, message",
     [
-        (lambda o: o.update(quantities=["cpu-time"]), "quantities"),
+        (lambda o: o.update(quantities=["gpu time"]), "quantities"),  # a name with a space is no token
+        (lambda o: o.update(quantities=["wall-time", "nfev"]), "no benchmark of mod.py declares 'nfev'"),
         (lambda o: o["precision"].update(repetitions=5), "two levels"),
         (lambda o: o["precision"].update(warmup={"mode": "time", "seconds": 1}), "count-based"),
         (

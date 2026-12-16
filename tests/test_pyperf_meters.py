@@ -4,6 +4,7 @@ adapter hands it on.
 A case is run through `run_case` with `quantities` and the native dict is read: nothing here goes through the runner,
 which does not yet accept a quantity other than wall-time (that is the next step)."""
 
+import copy
 import json
 import os
 import textwrap
@@ -11,8 +12,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from benchx import runner
 from benchx.adapters import benchx_meters as meters
 from benchx.adapters import pyperf as adapter
+from benchx.adapters.base import Unsupported
+from conftest import SOURCE_URI, order
 
 PRECISION = {
     "repetitions": {"mode": "fixed", "levels": [{"unit": "process", "n": 2}, {"unit": "value", "n": 2}]},
@@ -41,6 +45,19 @@ MODULE = textwrap.dedent("""
         return {}
     bench_failing.meters = {"nfev": lambda result: result["nfev"]}
 
+    calls = [0]
+    def bench_sometimes():
+        # the last call of each batch of 8 gives a result without nfev every second batch
+        calls[0] += 1
+        return {"nfev": 1} if (calls[0] // 8) % 2 else {}
+    bench_sometimes.meters = {"nfev": lambda result: result["nfev"]}
+
+    def bench_grid(backend):
+        pass
+    bench_grid.params = [["numpy", "torch"]]
+    bench_grid.param_names = ["backend"]
+    bench_grid.meters = lambda backend: {"nfev": lambda result: 1} if backend == "torch" else []
+
     class Waiter:
         # waits for nothing in particular: a meter with no quantities, kept whatever is asked
         quantities = {}
@@ -53,10 +70,11 @@ MODULE = textwrap.dedent("""
     bench_waited.meters = [Waiter()]
 
     def _where(*args):
-        # which process builds the meters: one that was given --worker
-        with open(os.environ["WHERE"], "a") as f:
-            f.write("--worker" if "--worker" in sys.argv else "manager")
-            f.write("\\n")
+        # which process builds the meters: a worker (given --worker), the lister, or the manager
+        if "WHERE" in os.environ:
+            with open(os.environ["WHERE"], "a") as f:
+                f.write("--worker" if "--worker" in sys.argv else "other")
+                f.write("\\n")
         return []
 
     def bench_built_where():
@@ -153,11 +171,12 @@ def test_a_read_that_fails_costs_its_own_quantity_only(tmp_path, tree):
     assert all(r.get("values") for r, _ in runs_of(done, "bench_failing") if not r.get("calibrate_loops"))
 
 
-def test_only_a_worker_builds_the_meters(tmp_path, tree):
+def test_only_the_lister_and_the_workers_build_the_meters(tmp_path, tree):
     where = tmp_path / "where.txt"
     run(tmp_path, tree, "bench_built_where", ["wall-time", "cpu-time"], env={"WHERE": str(where)})
     built = where.read_text().split()
-    assert built and set(built) == {"--worker"}  # the manager never called the function that makes them
+    assert built.count("other") == 1  # the listing reads the offer once; the manager, which starts workers, never
+    assert built.count("--worker") >= 1
 
 
 def test_the_adapter_reads_back_one_file_per_worker_and_leaves_out_what_does_not_parse(tmp_path):
@@ -183,3 +202,166 @@ def test_a_driver_that_is_not_a_worker_gets_the_plain_loop_and_writes_nothing(tm
     registered[0]()
     (written,) = tmp_path.glob("*.json")
     assert written.stem == str(os.getpid()) and len(json.loads(written.read_text())["rows"]) == 1
+
+
+# --- results, through the runner
+
+
+def measure(tmp_path, tree, quantities, case_filter, name="measured"):
+    """{(case, quantity): result document} of one order."""
+    document = order(tree, None, name, quantities=quantities)
+    document["target"] = {
+        "kind": "working_tree",
+        "path": str(tree),
+        "source_dir": str(tree),
+        "source": {"uri": SOURCE_URI, "type": "git"},
+    }
+    document["suites"] = [{"adapter": "pyperf", "suite": "mod.py", "filter": case_filter}]
+    document["precision"] = copy.deepcopy(PRECISION)
+    path = tmp_path / f"{name}.json"
+    path.write_text(json.dumps(document))
+    runner.run(path, tmp_path / name)
+    docs = [json.loads(p.read_text()) for p in sorted((tmp_path / name).glob("*.json"))]
+    return {
+        (d["coordinates"]["workload"]["name"], d["measurement"]["quantity"]["name"]): d
+        for d in docs
+        if d.get("measurement") and d["measurement"].get("kind") != "condition"
+    }
+
+
+def test_each_asked_quantity_is_a_result_paired_with_the_wall_time_by_ordinal_and_group(tmp_path, tree):
+    found = measure(tmp_path, tree, ["wall-time", "cpu-time", "nfev"], "^bench_result$")
+    assert sorted(q for _, q in found) == ["cpu-time", "nfev", "wall-time"]
+    wall, cpu, nfev = (found[("bench_result", q)] for q in ("wall-time", "cpu-time", "nfev"))
+    assert {d["measurement"]["status"] for d in found.values()} == {"success"}
+    assert wall["measurement"]["quantity"] == {"name": "wall-time", "unit": "s", "direction": "lower-is-better"}
+    assert nfev["measurement"]["quantity"] == {"name": "nfev", "unit": "1", "direction": "lower-is-better"}
+    assert len(wall["measurement"]["observations"]) == 4  # 2 processes of 2 values
+    pairs = zip(
+        wall["measurement"]["observations"], cpu["measurement"]["observations"], nfev["measurement"]["observations"]
+    )
+    for w, c, n in pairs:
+        assert (c["ordinal"], c["group"]) == (n["ordinal"], n["group"]) == (w["ordinal"], w["group"])
+        assert n["value"] == 7
+        assert c["value"] == pytest.approx(w["value"], rel=1e-9)  # nothing waits: the host time is the wall time
+    assert len({d["attempt_key"] for d in found.values()}) == 1  # one attempt: how a harness pairs its numbers
+
+
+def test_a_quantity_not_asked_for_is_not_a_result_even_though_pyperf_measured_wall_time(tmp_path, tree):
+    found = measure(tmp_path, tree, ["nfev"], "^bench_result$")
+    assert list(found) == [("bench_result", "nfev")]
+
+
+def test_a_case_whose_meters_do_not_report_a_quantity_is_skipped_as_not_applicable_with_its_declared_unit(
+    tmp_path, tree
+):
+    found = measure(tmp_path, tree, ["wall-time", "nfev", "gpu-time"], "^bench_(plain|result)$")
+    for case, quantity in (("bench_plain", "nfev"), ("bench_plain", "gpu-time"), ("bench_result", "gpu-time")):
+        measurement = found[(case, quantity)]["measurement"]
+        assert (measurement["status"], measurement["reason"]) == ("skipped", "harness.not-applicable"), (case, quantity)
+        assert quantity in found[(case, quantity)]["provenance"]["info"]["message"]
+    assert found[("bench_plain", "nfev")]["measurement"]["quantity"]["unit"] == "1"  # the suite's, never invented
+    assert found[("bench_plain", "wall-time")]["measurement"]["status"] == "success"
+    assert found[("bench_result", "nfev")]["measurement"]["status"] == "success"
+
+
+def test_a_read_that_fails_in_every_batch_is_an_error_of_that_quantity_only(tmp_path, tree):
+    found = measure(tmp_path, tree, ["wall-time", "cpu-time", "nfev"], "^bench_failing$")
+    nfev = found[("bench_failing", "nfev")]
+    assert (nfev["measurement"]["status"], nfev["measurement"]["reason"]) == ("error", "harness.error")
+    assert "KeyError" in nfev["provenance"]["info"]["message"]
+    assert found[("bench_failing", "wall-time")]["measurement"]["status"] == "success"
+    assert found[("bench_failing", "cpu-time")]["measurement"]["status"] == "success"
+
+
+def test_a_read_that_fails_in_some_batches_keeps_the_others_as_a_partial_result(tmp_path, tree):
+    found = measure(tmp_path, tree, ["wall-time", "nfev"], "^bench_sometimes$")
+    nfev = found[("bench_sometimes", "nfev")]["measurement"]
+    assert (nfev["status"], nfev["reason"]) == ("partial", "harness.partial")
+    assert len(nfev["observations"]) == 2 and {o["value"] for o in nfev["observations"]} == {1}
+    wall = found[("bench_sometimes", "wall-time")]["measurement"]
+    assert wall["status"] == "success" and len(wall["observations"]) == 4
+    # an observation keeps the ordinal and group of its batch's wall time, so a missing one leaves a gap
+    walls = {(o["ordinal"], o["group"]) for o in wall["observations"]}
+    assert {(o["ordinal"], o["group"]) for o in nfev["observations"]} < walls
+
+
+@pytest.fixture
+def native_run(tmp_path, tree):
+    done, _ = run(tmp_path, tree, "bench_result", ["wall-time", "nfev"])
+    return done
+
+
+def nfev_of(done):
+    (out,) = adapter.translate("bench_result", ["nfev"], done, attempted=4)
+    return out["measurement"], out["info"]
+
+
+def test_translate_reads_the_workers_files_back_and_checks_them_against_pyperfs_numbers(native_run):
+    measurement, _ = nfev_of(native_run)
+    assert measurement["status"] == "success" and len(measurement["observations"]) == 4
+
+
+def test_a_lost_worker_file_is_a_failed_mapping_of_the_quantities_that_need_it_and_not_of_wall_time(native_run):
+    workers = native_run["native"]["benchx_parts"]["workers"]
+    del workers[next(iter(workers))]
+    measurement, info = nfev_of(native_run)
+    assert (measurement["status"], measurement["reason"]) == ("error", "adapter.mapping-failed")
+    assert "no file from worker" in info["message"]
+    wall = adapter.translate("bench_result", ["wall-time"], native_run, attempted=4)[0]["measurement"]
+    assert wall["status"] == "success"
+
+
+def test_batches_that_do_not_match_the_numbers_pyperf_stored_are_a_failed_mapping(native_run):
+    workers = native_run["native"]["benchx_parts"]["workers"]
+    first = next(iter(workers.values()))
+    first["rows"].append(dict(first["rows"][-1]))
+    measurement, info = nfev_of(native_run)
+    assert measurement["reason"] == "adapter.mapping-failed" and "batches, pyperf stored" in info["message"]
+    first["rows"].pop()
+    first["rows"][-1]["wall"] *= 2
+    measurement, info = nfev_of(native_run)
+    assert measurement["reason"] == "adapter.mapping-failed" and "not the number pyperf stored" in info["message"]
+
+
+# --- the listing
+
+
+def listed(tmp_path, tree, text):
+    (tree / "mod.py").write_text(text)
+    runnable = adapter.locate(tree, "mod.py", dict(os.environ))
+    adapter.list_cases(runnable, "^bench_", dict(os.environ))
+    return runnable
+
+
+def test_the_listing_prints_what_each_cases_meters_can_report_and_the_suite_declares_each_name_once(tmp_path, tree):
+    runnable = listed(tmp_path, tree, MODULE)
+    assert runnable["declared"]["nfev"] == {"unit": "1", "direction": "lower-is-better", "aggregate": "last"}
+    assert set(adapter.case_quantities(runnable, "bench_result")) == {"nfev"}
+    assert adapter.case_quantities(runnable, "bench_plain") == {}
+    assert adapter.case_quantities(runnable, "bench_grid-0") == {}  # a function of the params: per combination
+    assert set(adapter.case_quantities(runnable, "bench_grid-1")) == {"nfev"}
+
+
+def test_the_listing_refuses_what_would_fail_in_every_worker(tmp_path, tree):
+    def refused(text, message):
+        with pytest.raises(Unsupported, match=message):
+            listed(tmp_path, tree, text)
+
+    both = "def meter(unit):\n    class M:\n        quantities = {'x': {'unit': unit}}\n        def read(s, a, b):\n            return {'x': 1}\n    return M()\n"
+    refused(
+        both
+        + "def bench_a(): pass\nbench_a.meters = [meter('1')]\ndef bench_b(): pass\nbench_b.meters = [meter('s')]\n",
+        "'x' is declared differently by bench_.* and by another benchmark",
+    )
+    refused(
+        "class M:\n    quantities = {'gpu-time': {'unit': 'ms', 'aggregate': 'sum'}}\n    def read(s, a, b):\n"
+        "        return {'gpu-time': 1}\ndef bench_a(): pass\nbench_a.meters = [M()]\n",
+        "the adapter's is 's'",
+    )
+    refused(
+        "class M:\n    quantities = {'wall-time': {'unit': 's'}}\n    def read(s, a, b):\n        return {'wall-time': 1}\n"
+        "def bench_a(): pass\nbench_a.meters = [M()]\n",
+        "the loop's own name",
+    )
+    refused("def bench_a(): pass\nbench_a.meters = ['benchx:no-such']\n", "unknown meter 'benchx:no-such'")

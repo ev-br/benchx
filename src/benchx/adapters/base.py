@@ -98,6 +98,14 @@ class Unsupported(Rejected):
         super().__init__([Refusal(reason) for reason in reasons])
 
 
+def unreported(adapter, names) -> list[str]:
+    """The names an adapter cannot report, as far as is known before its suite is listed: those not in its
+    `QUANTITIES`, except, for an adapter whose suites declare quantities of their own (`QUANTITIES_FROM_SUITE`), any
+    name without whitespace: its `check_quantities` decides once the suite is listed."""
+    from_suite = getattr(adapter, "QUANTITIES_FROM_SUITE", False)
+    return sorted(name for name in set(names) - set(adapter.QUANTITIES) if not (from_suite and name.split() == [name]))
+
+
 def parametrized_workload(case, runnable) -> tuple[str, dict]:
     """The benchmark name of a case and its parameters as value strings, by parameter name.
 

@@ -42,7 +42,7 @@ import tomllib
 from pathlib import Path
 
 from .. import snapshot
-from . import benchx_params
+from . import benchx_meters, benchx_params
 from .base import (
     Unsupported,
     check_filter,
@@ -67,11 +67,21 @@ SUITE_IS_SOURCE = True
 CONTEXT_KEY = "pyperf"
 WORKLOAD_PARAMETERS = False
 # 0.3.0: timed by `benchx_params.timed_loop`; the collector is off by default.
-PRODUCER = {"name": "benchx/pyperf-adapter", "version": "0.3.0", "mapping_version": "pyperf-to-benchx/v1"}
+# 0.4.0 (v2): quantities beyond wall-time from the workers' meters, and names a suite declares.
+PRODUCER = {"name": "benchx/pyperf-adapter", "version": "0.4.0", "mapping_version": "pyperf-to-benchx/v2"}
 
+# {name: (native field, quantity declaration)}: the names that need nothing declared. `wall-time` is pyperf's values;
+# the others come from the meters (`benchx_meters.BUILT_IN` has each one's aggregate too) and are in `benchx_parts`.
+# A benchmark may declare more names of its own (`func.meters`); `check_quantities` and `translate` read those from
+# the listing, and `QUANTITIES_FROM_SUITE` tells the checks made before the suite is listed to let such a name by.
 QUANTITIES = {
     "wall-time": ("values", {"name": "wall-time", "unit": "s", "direction": "lower-is-better"}),
+    **{
+        name: ("benchx_parts", {"name": name, "unit": found["unit"], "direction": found["direction"]})
+        for name, found in benchx_meters.BUILT_IN.items()
+    },
 }
+QUANTITIES_FROM_SUITE = True
 
 # pyperf's own defaults, recorded when the order leaves them out, so no applied
 # setting goes unrecorded.
@@ -196,12 +206,16 @@ def _project(root: Path) -> str | None:
 
 LISTER = r"""
 import importlib.util, json, os, sys
-module_path, params_path = sys.argv[1], sys.argv[2]
+module_path, params_path, meters_path = sys.argv[1], sys.argv[2], sys.argv[3]
 sys.path[:0] = [os.path.dirname(module_path), os.getcwd()]
 spec = importlib.util.spec_from_file_location("benchx_params", params_path)
 params = importlib.util.module_from_spec(spec)
 sys.modules["benchx_params"] = params
 spec.loader.exec_module(params)
+spec = importlib.util.spec_from_file_location("benchx_meters", meters_path)
+meters = importlib.util.module_from_spec(spec)
+sys.modules["benchx_meters"] = meters
+spec.loader.exec_module(meters)
 spec = importlib.util.spec_from_file_location("benchx_suite", module_path)
 module = importlib.util.module_from_spec(spec)
 sys.modules["benchx_suite"] = module
@@ -210,11 +224,25 @@ found = []
 for name, func in sorted(vars(module).items()):
     if callable(func) and getattr(func, "__module__", None) == "benchx_suite" and not name.startswith("_"):
         info = {"name": name, "params": [], "param_names": []}
+        values = []
         try:
-            _, info["param_names"], info["params"] = params.normalize(
+            values, info["param_names"], info["params"] = params.normalize(
                 getattr(func, "params", []), getattr(func, "param_names", []))
         except Exception as error:
             info["error"] = f"{type(error).__name__}: {error}"
+        try:  # what its meters can report: one entry for all cases, or one per combination for a function of them
+            offer = getattr(func, "meters", None)
+            if callable(offer) and not any(hasattr(offer, hook) for hook in params.HOOKS):
+                count = 1
+                for value in values:
+                    count *= len(value)
+                info["quantities"] = [
+                    meters.offered_quantities(offer, params.combination(values, i) if values else ())
+                    for i in range(count)]
+            else:
+                info["quantities"] = meters.offered_quantities(offer)
+        except Exception as error:
+            info["meters_error"] = f"{type(error).__name__}: {error}"
         try:
             version = params.source_version(func)
         except Exception:  # a callable with odd attributes: no version, still a benchmark
@@ -237,7 +265,7 @@ def list_cases(runnable, case_filter, env, timeout=None) -> list[str]:
     except ValueError:  # a suite outside the target, named by its absolute path
         where = runnable["module"]
     out = run_bounded(
-        [runnable["python"], "-c", LISTER, str(runnable["module"]), str(PARAMS)],
+        [runnable["python"], "-c", LISTER, str(runnable["module"]), str(PARAMS), str(METERS)],
         timeout=timeout,
         what=f"importing {runnable['module'].name} to list its benchmarks",
         env=env,
@@ -249,7 +277,7 @@ def list_cases(runnable, case_filter, env, timeout=None) -> list[str]:
             f"cannot import {runnable['module'].name}: {(out.stderr.strip().splitlines() or ['no output'])[-1]}"
         )
     listing = last_json(out, runnable["module"].name)
-    runnable["benchmarks"], runnable["cases"] = {}, {}  # see base.parametrized_workload
+    runnable["benchmarks"], runnable["cases"], runnable["declared"] = {}, {}, {}  # see base.parametrized_workload
     cases, unmatched, left_out, unversioned = [], [], 0, []
     for info in listing:
         name = info["name"]
@@ -265,8 +293,11 @@ def list_cases(runnable, case_filter, env, timeout=None) -> list[str]:
             continue
         if "error" in info:
             raise Unsupported(f"cannot read the params of {name} in {where}: {info['error']}")
+        if "meters_error" in info:
+            raise Unsupported(f"cannot read the meters of {name} in {where}: {info['meters_error']}")
         if info.get("version") is None:
             unversioned.append(name)
+        _declare(runnable["declared"], name, info.get("quantities", {}), where)
         runnable["benchmarks"][name] = info
         for case, index in selected:
             runnable["cases"][case] = (name, index)
@@ -301,6 +332,40 @@ def list_cases(runnable, case_filter, env, timeout=None) -> list[str]:
 
 
 workload = parametrized_workload  # the function, and its parameters as value strings
+
+
+def _declare(declared: dict, benchmark: str, offered, where) -> None:
+    """Add what `benchmark`'s meters can report (one dict for all its cases, or a list of them, one per combination
+    of its params) to the suite's `declared`: a name is declared once, for the suite, so its unit is never in doubt."""
+    for found in offered if isinstance(offered, list) else [offered]:
+        for name, declaration in found.items():
+            if declared.setdefault(name, declaration) != declaration:
+                raise Unsupported(
+                    f"{name!r} is declared differently by {benchmark} and by another benchmark of {where}: "
+                    f"{declaration} and {declared[name]}"
+                )
+
+
+def case_quantities(runnable, case) -> dict:
+    """What the case's benchmark can report besides the built-in names that need no meter: {name: declaration},
+    the entry of its combination when it declares meters as a function of its params."""
+    name, index = runnable.get("cases", {}).get(case, (case, None))
+    offered = runnable.get("benchmarks", {}).get(name, {}).get("quantities", {})
+    return offered[index or 0] if isinstance(offered, list) else offered
+
+
+def check_quantities(runnable, quantities) -> None:
+    """Refuse a quantity that is neither built in nor declared by a benchmark of the suite. The checks made before the
+    suite is listed let any name through (`QUANTITIES_FROM_SUITE`): only now is it known what the suite declares."""
+    declared = runnable.get("declared", {})
+    problems = [
+        f"no benchmark of {runnable['module'].name} declares {name!r}, and {NAME} does not report it; "
+        f"built in: {', '.join(sorted(QUANTITIES))}; declared by the suite: {', '.join(sorted(declared)) or 'nothing'}"
+        for name in quantities
+        if name not in QUANTITIES and name not in declared
+    ]
+    if problems:
+        raise Unsupported(*problems)
 
 
 # The combination index is bound to a name before it is tested: `0 is not None` is a SyntaxWarning, which
@@ -534,6 +599,7 @@ def run_case(
         "worker_env": captured,
         "passed_env_digest": env_digest(env),
         "benchmark_version": runnable.get("benchmarks", {}).get(function, {}).get("version"),
+        "declared": runnable.get("declared", {}),
     }
 
 
@@ -635,6 +701,71 @@ def skipped(quantities: list[str], reason: str, attempted: int) -> list[dict]:
     ]
 
 
+def _quantity(name: str, run: dict) -> dict:
+    """The quantity object of a result: the built-in table's, else the unit and direction the suite declared."""
+    if name in QUANTITIES:
+        return QUANTITIES[name][1]
+    found = run["declared"][name]
+    return {"name": name, "unit": found["unit"], "direction": found["direction"]}
+
+
+def _extra(name: str, measured: list, run: dict, walls: list) -> tuple[dict, list, dict]:
+    """A quantity beyond wall-time, from what the workers kept (`benchx_parts`): (measurement without observations,
+    observations, info). `walls` are the wall-time observations, which order the others and pair with them by
+    `ordinal` and `group`. A quantity no meter of the case provides is skipped; a read that failed costs its own
+    quantity (an error in every row, partial in some); a worker file that is missing or does not match what pyperf
+    stored is a failed mapping: the numbers cannot be trusted to be this value's."""
+
+    def failed(message):
+        return {"status": "error", "reason": "adapter.mapping-failed"}, [], {"message": message}
+
+    described = [
+        json.loads(md["benchx_meters"]).get("quantities", {}) if "benchx_meters" in md else {} for _, md in measured
+    ]
+    if not any(name in found for found in described):
+        return (
+            {"status": "skipped", "reason": "harness.not-applicable"},
+            [],
+            {"message": f"no meter of this case reports {name}"},
+        )
+    if not all(name in found for found in described):
+        return failed(f"the workers did not all measure {name}: their meters differed")
+    workers = run["native"].get("benchx_parts", {}).get("workers", {})
+    observations, errors, ordinal = [], [], 0
+    for (r, md), found in zip(measured, described):
+        pid = md.get("benchx_worker")
+        rows = workers.get(pid, {}).get("rows")
+        warmups = len(r.get("warmups", []))
+        if rows is None:
+            return failed(f"no file from worker {pid}: it was killed or its write at exit failed")
+        if len(rows) != warmups + len(r["values"]):
+            return failed(f"worker {pid} kept {len(rows)} batches, pyperf stored {warmups + len(r['values'])}")
+        inner = md.get("inner_loops", 1)
+        for row, value in zip(rows[warmups:], r["values"]):
+            if abs(row["wall"] / (row["loops"] * inner) - value) > 1e-9 * abs(value):
+                return failed(f"worker {pid}: a batch's wall time is not the number pyperf stored")
+            if name in row["errors"]:
+                errors.append(row["errors"][name])
+            elif name in row["parts"]:
+                number = row["parts"][name]
+                per_call = found[name]["aggregate"] == "sum"
+                observations.append(
+                    {
+                        "value": number / (row["loops"] * inner) if per_call else number,
+                        "ordinal": walls[ordinal]["ordinal"],
+                        "group": walls[ordinal]["group"],
+                    }
+                )
+            else:
+                return failed(f"worker {pid}: a batch has neither {name} nor an error for it")
+            ordinal += 1
+    if errors and not observations:
+        return {"status": "error", "reason": "harness.error"}, [], {"message": errors[0]}
+    if errors:
+        return {"status": "partial", "reason": "harness.partial"}, observations, {"message": errors[0]}
+    return {"status": "success"}, observations, {}
+
+
 def translate(case: str, quantities: list[str], run: dict, attempted: int) -> list[dict]:
     """One case's native output to a measurement and procedure per quantity."""
     native = run["native"]
@@ -646,20 +777,19 @@ def translate(case: str, quantities: list[str], run: dict, attempted: int) -> li
         for r, md in runs
         if not r.get("values") and ("calibrate_loops" in r["metadata"] or "recalibrate_loops" in r["metadata"])
     ]
+    walls, loops = [], set()
+    for index, (r, md) in enumerate(measured):
+        loops.add(md.get("loops", 1) * md.get("inner_loops", 1))
+        for value in r["values"]:
+            walls.append({"value": value, "ordinal": len(walls), "group": str(index)})
+    units = {md.get("unit") for _, md in measured}
     outputs = []
     for name in quantities:
-        _, quantity = QUANTITIES[name]
-        observations, loops = [], set()
-        for index, (r, md) in enumerate(measured):
-            loops.add(md.get("loops", 1) * md.get("inner_loops", 1))
-            for value in r["values"]:
-                observations.append({"value": value, "ordinal": len(observations), "group": str(index)})
-        procedure = {"attempted_repetitions": attempted, "completed_repetitions": len(observations)}
-        info = {}
-        units = {md.get("unit") for _, md in measured}
+        quantity = _quantity(name, run)
+        observations, info = walls, {}
         if run["timed_out"]:
             measurement = {"status": "error", "reason": "timeout"}
-        elif not observations:
+        elif not walls:
             failed = run["exit_status"] not in (0, None)
             measurement = {"status": "error", "reason": "harness.error" if failed else "harness.no-output"}
             if failed and run["stderr"].strip():
@@ -668,11 +798,20 @@ def translate(case: str, quantities: list[str], run: dict, attempted: int) -> li
             measurement = {"status": "error", "reason": "adapter.mapping-failed"}
             info["message"] = f"unit {sorted(map(str, units))} is not 'second'; only wall-time is mapped"
         else:
-            measurement = {"status": "success", "observations": observations}
-            if len(observations) < attempted:
-                measurement.update(status="partial", reason="harness.partial")
+            if name == "wall-time":
+                measurement, found = {"status": "success"}, {}
+            else:
+                measurement, observations, found = _extra(name, measured, run, walls)
+            info.update(found)
+            if measurement["status"] in ("success", "partial"):
+                if len(observations) < attempted and measurement["status"] == "success":
+                    measurement.update(status="partial", reason="harness.partial")
+                measurement["observations"] = observations
+        completed = len(observations) if measurement["status"] in ("success", "partial") else 0
+        procedure = {"attempted_repetitions": attempted, "completed_repetitions": completed}
+        if measurement["status"] in ("success", "partial"):
             if len(loops) == 1:
-                procedure["inner_iterations"] = loops.pop()
+                procedure["inner_iterations"] = next(iter(loops))
             else:
                 info["inner_iterations_per_run"] = [md.get("loops", 1) * md.get("inner_loops", 1) for _, md in measured]
             procedure["warmups_performed"] = sum(len(r.get("warmups", [])) for r, _ in measured)

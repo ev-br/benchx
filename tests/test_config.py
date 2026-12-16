@@ -76,7 +76,9 @@ def test_the_provider_runs_in_the_root(tree):
     "content, message",
     [
         ({"adapter": {"name": "nonesuch"}}, "no adapter named"),
-        ({"adapter": {"name": "pyperf", "quantities": ["cpu-time"]}}, "does not report cpu-time"),
+        ({"adapter": {"name": "pyperf", "quantities": ["gpu time"]}}, "does not report gpu time"),
+        ({"adapter": {"name": "asv", "quantities": ["cpu-time"]}}, "does not report cpu-time"),
+        ({"adapter": {"name": "pytest-benchmark", "quantities": ["gpu-time"]}}, "does not report gpu-time"),
         ({"adapter": {"name": "pyperf", "precision": {"calibration": {"mode": "fixed"}}}}, "n_iterations"),
         ({"adapter": {"name": "pyperf", "precision": {"warmups": 3}}}, "warmups"),
         ({"adapter": {"suite": "s"}}, "name"),

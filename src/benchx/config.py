@@ -28,6 +28,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from . import adapters, core
+from .adapters import base
 from .core import loader
 
 CONFIG_FILE = "benchx.conf.json"
@@ -222,7 +223,7 @@ def _check_adapter(path, block):
         raise ConfigError(
             f"{path}: adapter.name: no adapter named {block['name']!r} ({', '.join(sorted(adapters.ADAPTERS))})"
         )
-    unknown = sorted(set(block.get("quantities", [])) - set(adapter.QUANTITIES))
+    unknown = base.unreported(adapter, block.get("quantities", []))
     if unknown:
         raise ConfigError(f"{path}: adapter.quantities: {block['name']} does not report {', '.join(unknown)}")
     precision = block.get("precision", {})
