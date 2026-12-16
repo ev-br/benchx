@@ -166,3 +166,68 @@ def test_the_listing_refuses_a_benchmark_whose_meters_cannot_be_read(suite):
     )
     code = cli.main([*ASV, "--filter", "Bad", "--run-key", "bad", "--no-ingest", *FAST])
     assert code != cli.EXIT_OK
+
+
+def test_the_unbatched_detail_in_the_case_line_quotes_wall_times_whatever_quantity_comes_first(suite, caplog):
+    (suite / "benchmarks" / "bm.py").write_text(
+        textwrap.dedent("""
+            class Inner:
+                quantities = {"inner-time": {"unit": "s", "aggregate": "last"}}
+
+                def read(self, state, value):
+                    return {"inner-time": 0.5}
+
+            class Unbatched:
+                def setup(self):
+                    self.x = 1
+
+                def time_x(self):
+                    return self.x
+
+                time_x.meters = [Inner()]
+        """)
+    )
+    measure(suite, "Unbatched", ["inner-time", "wall-time"])
+    line = next(line for line in caplog.text.splitlines() if "setup-per-call-unbatched: median" in line)
+    median = float(line.split("median ")[1].split(" s")[0])
+    assert median < 0.01, line  # microseconds of wall time, not the 0.5 s the meter reported
+
+
+def test_a_timer_that_does_not_count_waiting_is_refused_with_a_meter_that_waits(suite):
+    (suite / "benchmarks" / "bm.py").write_text(
+        textwrap.dedent("""
+            import time
+
+            class Waiter:
+                quantities = {}
+
+                def wait(self, state, value):
+                    time.sleep(0.01)
+
+            class Clocked:
+                timer = time.process_time
+
+                def time_x(self):
+                    pass
+
+                time_x.meters = [Waiter()]
+
+            class Wall:
+                def time_x(self):
+                    pass
+
+                time_x.meters = [Waiter()]
+        """)
+    )
+    found = measure(suite, "Wall", ["wall-time"], key="wall")
+    wall = found[("bm.Wall.time_x", "{}", "wall-time")]["measurement"]
+    assert wall["status"] == "success" and min(o["value"] for o in wall["observations"]) > 0.009  # the wait counts
+    code = cli.main([*ASV, "--filter", "Clocked", "--run-key", "clocked", "--no-ingest", *FAST])
+    assert code == cli.EXIT_OK  # bx bench exits 0 when a case fails; the result says so
+    (doc,) = [
+        d
+        for d in (json.loads(p.read_text()) for p in (suite / "results" / "clocked").glob("*.json"))
+        if d.get("measurement") and d["measurement"].get("kind") != "condition"
+    ]
+    assert doc["measurement"]["status"] == "error"
+    assert "needs a wall clock" in doc["provenance"]["info"]["message"]

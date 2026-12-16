@@ -36,6 +36,7 @@ def stable_repr(obj) -> str:
 
 
 HOOKS = ("begin", "stop", "wait", "read")
+DIRECTIONS = ("lower-is-better", "higher-is-better")
 AGGREGATES = ("sum", "max", "last")
 RESERVED = ("wall-time", "cpu-time")  # the loop's own quantity names
 HOST_TIME = {"unit": "s", "direction": "lower-is-better", "aggregate": "sum"}
@@ -90,14 +91,10 @@ def timed_loop(
 
 def carry(run, timed):
     """Make `run`, a function that calls the loop `timed` (to run a setup around it), report what `timed` does:
-    its quantities' declarations and meters now, its last result, parts and errors after each call. A loop with no
-    meters has no parts."""
+    its quantities' declarations and meters now, its parts and errors after each call. A loop with no meters has no
+    parts. Not its last result: a copy kept here would live through the next batch, and `peak-rss` would count it."""
     run.units, run.meters = getattr(timed, "units", {}), getattr(timed, "meters", [])
-    run.last, run.parts, run.errors = (
-        getattr(timed, "last", None),
-        getattr(timed, "parts", {}),
-        getattr(timed, "errors", {}),
-    )
+    run.parts, run.errors = getattr(timed, "parts", {}), getattr(timed, "errors", {})
 
 
 def _plain(func, timer, keep_gc):
@@ -129,13 +126,15 @@ def _plain(func, timer, keep_gc):
 
 
 def _declared(meter) -> dict:
-    """The meter's quantities with their defaults filled in, checked: a unit is required (a result needs one), a
-    direction is lower-is-better, an aggregate is the last call's."""
+    """The meter's quantities with their defaults filled in, checked: a unit is required (a result needs one, as a
+    string), a direction is lower-is-better, an aggregate is the last call's."""
     out = {}
     for name, declaration in getattr(meter, "quantities", {}).items():
-        if not declaration.get("unit"):
-            raise TypeError(f"{name!r}: a quantity needs a unit")
+        if not isinstance(declaration.get("unit"), str) or not declaration["unit"]:
+            raise TypeError(f"{name!r}: a quantity needs a unit, a string")
         out[name] = {"direction": "lower-is-better", "aggregate": "last", **declaration}
+        if out[name]["direction"] not in DIRECTIONS:
+            raise TypeError(f"{name!r}: direction must be one of {DIRECTIONS}")
         if out[name]["aggregate"] not in AGGREGATES:
             raise TypeError(f"{name!r}: aggregate must be one of {AGGREGATES}")
     return out
@@ -150,23 +149,33 @@ def declarations(meters, host=None) -> dict:
     return units
 
 
+def check_meter(meter) -> None:
+    """Refuse what is not a meter, or one that would time the launches only, or fail at the first batch inside the
+    worker. Called when a benchmark's declaration is listed, and again when the loop is built."""
+    if isinstance(meter, type):
+        raise TypeError(f"give an instance of {meter.__name__}, not the class")
+    if not any(callable(getattr(meter, hook, None)) for hook in HOOKS):
+        # a bare function (`device.synchronize`), a number, or a misspelled method would otherwise time the launches only
+        raise TypeError(
+            f"a meter needs a begin(), stop(state, value), wait(state, value) or read(state, value) "
+            f"method, got {meter!r}"
+        )
+    declared = _declared(meter)
+    reads = callable(getattr(meter, "read", None))
+    if reads and not declared:
+        raise TypeError(f"{meter!r} has a read() and no quantities: say what it reports")
+    if declared and not reads:
+        raise TypeError(f"{meter!r} declares {sorted(declared)} and has no read(): nothing would report them")
+
+
 def _check_meters(meters, func, host):
     """Refuse what would time the launches only, or fail at the first batch inside the worker; call `bind`."""
     names = set(RESERVED) | ({host} if host else set())
     for meter in meters:
-        if isinstance(meter, type):
-            raise TypeError(f"give an instance of {meter.__name__}, not the class")
+        check_meter(meter)
         bind = getattr(meter, "bind", None)
         if callable(bind):
             bind(func)
-        if not any(callable(getattr(meter, hook, None)) for hook in HOOKS):
-            # a bare function (`device.synchronize`) or a misspelled method would otherwise time the launches only
-            raise TypeError(
-                f"a meter needs a begin(), stop(state, value), wait(state, value) or read(state, value) "
-                f"method, got {meter!r}"
-            )
-        if callable(getattr(meter, "read", None)) and not getattr(meter, "quantities", {}):
-            raise TypeError(f"{meter!r} has a read() and no quantities: say what it reports")
         for name in _declared(meter):
             if name in names:
                 raise TypeError(f"{name!r} is reported twice or is the loop's own name")

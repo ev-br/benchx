@@ -143,9 +143,10 @@ def _value(number, unit) -> str:
 
 
 def render(rows, leading=()) -> str:
-    """The table; `leading` names row keys to show as columns before the case. A run of more than one quantity has
-    a column that says which, and every number is in its quantity's unit."""
-    several = len({r["quantity"] for r in rows if r.get("quantity")}) > 1
+    """The table; `leading` names row keys to show as columns before the case. A run of more than one quantity, or of
+    one that is not wall-time, has a column that says which, and every number is in its quantity's unit."""
+    named = {r["quantity"] for r in rows if r.get("quantity")}
+    several = len(named) > 1 or named not in (set(), {"wall-time"})
     header = (*leading, "case", *(("quantity",) if several else ()), "median", "mean ± sd", "min .. max", "n", "status")
     body = [
         (

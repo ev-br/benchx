@@ -486,3 +486,40 @@ def test_the_recorder_keeps_a_row_per_batch_and_writes_the_file_of_the_process_o
     assert [r["loops"] for r in rows] == [3, 5] and [r["wall"] for r in rows] == walls
     assert all(set(r["parts"]) == {"n", "cpu-time"} and r["errors"] == {} for r in rows)
     assert recorded.last is None
+
+
+def test_a_recorded_loop_does_not_hold_what_a_batch_returned_through_the_next_one(tmp_path, monkeypatch):
+    monkeypatch.setattr(meters.atexit, "register", lambda writer: None)
+    held = []
+
+    class Probe:
+        """Reports whether the previous batch's result is still alive when this batch begins."""
+
+        quantities = {"alive": {"unit": "1", "aggregate": "last"}}
+
+        def begin(self):
+            held.append(sum(1 for ref in refs if ref() is not None))
+
+        def read(self, state, value):
+            return {"alive": 0}
+
+    import weakref
+
+    refs = []
+
+    class Big:
+        pass
+
+    def func():
+        big = Big()
+        refs.append(weakref.ref(big))
+        return big
+
+    for wrap in (lambda run: run, lambda run: meters.record(run, tmp_path)):
+        held.clear()
+        refs.clear()
+        run = wrap(params.timed_loop(func, meters=[Probe()]))
+        for _ in range(3):
+            run(2)
+        assert held == [0, 0, 0], held  # no earlier result is alive when a batch begins, recorded or not
+    assert run.last is not None  # but the last one is there when asked, as pytest-benchmark returns it

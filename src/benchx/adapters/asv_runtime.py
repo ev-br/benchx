@@ -71,6 +71,12 @@ TYPES = (
     ("timeraw", re.compile("^(Timeraw[A-Z_].+)|(timeraw_.+)$")),
     ("track", re.compile("^(Track[A-Z_].+)|(track_.+)$")),
 )
+# Clocks that do not run while a thread waits: with a meter that blocks, the wall time would leave the wait out.
+NON_WALL_TIMERS = tuple(
+    getattr(time, name)
+    for name in ("process_time", "process_time_ns", "thread_time", "thread_time_ns")
+    if hasattr(time, name)
+)
 # Declared attributes that bear on how a case is timed.
 DECLARED = (
     "number",
@@ -273,6 +279,11 @@ class Benchmark:
         "sample" (proposed in asv#1613) once per value, the calls of a value sharing it.
         `meters` and `host` are the loop's (`benchx_params.timed_loop`); what it reports is carried on the function
         returned, after every call, because pyperf's recorder reads it there."""
+        if self.timer in NON_WALL_TIMERS and any(meters_._waits(m) for m in meters):
+            raise TypeError(
+                f"the timer {self.timer.__name__} does not run while the process waits, and a meter that waits "
+                f"({', '.join(type(m).__name__ for m in meters if meters_._waits(m))}) needs a wall clock"
+            )
         fresh = [True]  # the first value (or call) uses the setup the driver ran
 
         def refresh():

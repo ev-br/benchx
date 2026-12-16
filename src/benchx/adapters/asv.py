@@ -527,7 +527,15 @@ def run_case(
     return run
 
 
-explain_warnings = pyperf.explain_warnings  # the workers are pyperf's
+def explain_warnings(run: dict, case: str, warnings: list[str]) -> dict[str, str]:
+    """pyperf's reasons (the workers are pyperf's), and for `setup-per-call-unbatched` the wall times it is about,
+    from pyperf's values: the case's other quantities, which a request may start with, are not wall times."""
+    details = pyperf.explain_warnings(run, case, warnings)
+    if UNBATCHED in warnings:
+        values = _wall_values(run, case)
+        if values:
+            details[UNBATCHED] = f"median {statistics.median(values):.3g} s, minimum {min(values):.3g} s"
+    return details
 
 
 def _case_applied(applied: dict, plan: dict, version: str | None = None, waiting=()) -> dict:
@@ -619,9 +627,14 @@ def _unbatched(run: dict, case: str) -> bool:
     plan = run["native"]["benchx_asv"]["plan"]
     if plan["setup_scope"] != "call" or plan["loops_from"] == "order":
         return False
-    benchmark = pyperf._benchmark(run["native"], case)
-    values = [v for r, _ in (pyperf._runs(run["native"], benchmark) if benchmark else []) for v in r.get("values", [])]
+    values = _wall_values(run, case)
     return bool(values) and statistics.median(values) < plan["min_time"]
+
+
+def _wall_values(run: dict, case: str) -> list[float]:
+    """The wall time per call of every value pyperf kept for the case, in seconds."""
+    benchmark = pyperf._benchmark(run["native"], case)
+    return [v for r, _ in (pyperf._runs(run["native"], benchmark) if benchmark else []) for v in r.get("values", [])]
 
 
 def observed_environment(run: dict, case: str, env_names) -> tuple[dict, list[str]]:

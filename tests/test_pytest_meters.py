@@ -170,3 +170,67 @@ def test_the_listing_refuses_a_test_whose_meters_cannot_be_read(suite):
     )
     args = [*PB, "--tree", str(suite), "--filter", "test_bad"]
     assert cli.main([*args, "--run-key", "bad", "--no-ingest", *FAST]) != cli.EXIT_OK
+
+
+SCOPES = textwrap.dedent("""
+    import pytest
+
+    pytestmark = pytest.mark.benchx(meters={"nfev": lambda result: 1, "from_module": lambda result: 1})
+
+    @pytest.mark.benchx(meters={"nfev": lambda result: 3})
+    def test_top(benchmark):
+        benchmark(lambda: None)
+
+    def test_bare(benchmark):
+        benchmark(lambda: None)
+
+    class TestInner:
+        pytestmark = pytest.mark.benchx(meters={"nfev": lambda result: 2})
+
+        def test_in_class(self, benchmark):
+            benchmark(lambda: None)
+
+        @pytest.mark.benchx(meters={"nfev": lambda result: 4})
+        def test_both(self, benchmark):
+            benchmark(lambda: None)
+""")
+
+
+def test_the_closest_declaration_wins_the_function_over_the_class_over_the_module(suite):
+    (suite / "benchmarks" / "test_scope.py").write_text(SCOPES)
+    found = measure(suite, "test_scope", ["wall-time", "nfev"])
+    seen = {
+        name.split("::", 1)[1]: {o["value"] for o in doc["measurement"]["observations"]}
+        for (name, _, quantity), doc in found.items()
+        if quantity == "nfev"
+    }
+    assert seen == {"test_top": {3}, "test_bare": {1}, "TestInner::test_in_class": {2}, "TestInner::test_both": {4}}
+    # a name only the module declares is reported by the tests that fall back to it, and by no other
+    only = measure(suite, "test_scope.py::test_bare$", ["wall-time", "from_module"], key="only")
+    assert only[("benchmarks/test_scope.py::test_bare", "{}", "from_module")]["measurement"]["status"] == "success"
+
+
+STACKED = textwrap.dedent("""
+    import pytest
+
+    @pytest.mark.benchx(meters=lambda n, backend: {"nfev": lambda result: n} if backend == "torch" else [])
+    @pytest.mark.parametrize("n", [1, 2])
+    @pytest.mark.parametrize("backend", ["numpy", "torch"])
+    def test_stacked(benchmark, n, backend):
+        benchmark(lambda: None)
+""")
+
+
+def test_a_function_of_the_parameters_gets_them_in_the_order_of_the_tests_arguments(suite):
+    # pytest keeps stacked parametrizations in the reverse order (backend, n): the test's signature says (n, backend)
+    (suite / "benchmarks" / "test_stacked.py").write_text(STACKED)
+    found = measure(suite, "test_stacked", ["wall-time", "nfev"])
+    by_case = {
+        tuple(json.loads(parameters)[k] for k in ("backend", "n")): doc["measurement"]
+        for (_, parameters, quantity), doc in found.items()
+        if quantity == "nfev"
+    }
+    assert set(by_case) == {("'numpy'", "1"), ("'numpy'", "2"), ("'torch'", "1"), ("'torch'", "2")}
+    assert by_case[("'numpy'", "1")]["reason"] == "harness.not-applicable"
+    assert {o["value"] for o in by_case[("'torch'", "2")]["observations"]} == {2}  # n was the number given
+    assert {o["value"] for o in by_case[("'torch'", "1")]["observations"]} == {1}

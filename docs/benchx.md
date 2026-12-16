@@ -236,9 +236,13 @@ the last, read before anything waits for a device: the wall time for a plain fun
 queueing for one that launches GPU work. Any other quantity comes from a *meter* that the benchmark
 declares in `meters`: on a pyperf function, on an asv method, class or module (a function of the
 parameters on a class must be a `staticmethod`), or in `@pytest.mark.benchx(meters=…)` on a test
-(a `parametrize` mark overrides the function's). `meters` is a list, a dict of functions of what the
-function returned (`{"nfev": lambda result: result.nfev}`), or a function of the parameters that
-returns one of those. A meter is an object with up to four methods the loop calls (`begin` and `stop`
+(the closest mark wins: a `parametrize` mark over the function's, the function's over its class's,
+that over its module's). `meters` is a list, a dict of functions of what the function returned
+(`{"nfev": lambda result: result.nfev}`), or a function of the parameters, in the order of the
+function's arguments, that returns one of those. `meters` is a name benchx reads: a value that is
+not a meter (a number, a class instead of an instance, a meter with `quantities` and no `read`, a bad
+unit or direction) is refused when the suite is listed, even if only wall time is asked, because a
+waiting meter that was ignored would leave the synchronization out of the wall time. A meter is an object with up to four methods the loop calls (`begin` and `stop`
 around the clock, `wait` inside it, `read` after it) and a `quantities` dict with each unit,
 direction and how a batch adds up (`sum`, `max`, `last`). benchx ships `benchx:torch-gpu`,
 `benchx:cupy-gpu` (device time from events; the device is synchronized so wall time includes the

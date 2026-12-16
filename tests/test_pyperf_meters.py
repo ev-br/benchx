@@ -58,6 +58,10 @@ MODULE = textwrap.dedent("""
     bench_grid.param_names = ["backend"]
     bench_grid.meters = lambda backend: {"nfev": lambda result: 1} if backend == "torch" else []
 
+    def bench_big():
+        return b"x" * 100_000_000  # written to, so it counts in the process's resident memory
+    bench_big.meters = {}
+
     class Waiter:
         # waits for nothing in particular: a meter with no quantities, kept whatever is asked
         quantities = {}
@@ -367,6 +371,18 @@ def test_the_listing_refuses_what_would_fail_in_every_worker(tmp_path, tree):
         "the loop's own name",
     )
     refused("def bench_a(): pass\nbench_a.meters = ['benchx:no-such']\n", "unknown meter 'benchx:no-such'")
+    # what is not a meter, or would fail in every worker, is refused at listing, not as an error of every case
+    refused("def bench_a(): pass\nbench_a.meters = 3\n", "a meter needs a begin")
+    refused(
+        "class M:\n    quantities = {'x': {'unit': '1', 'direction': 'lower'}}\n    def read(s, a, b):\n"
+        "        return {'x': 1}\ndef bench_a(): pass\nbench_a.meters = [M()]\n",
+        "direction must be one of",
+    )
+    refused(
+        "class M:\n    quantities = {'x': {'unit': '1'}}\n    def reed(s, a, b):\n        return {'x': 1}\n"
+        "    def begin(s):\n        pass\ndef bench_a(): pass\nbench_a.meters = [M()]\n",
+        "has no read",
+    )
 
 
 # --- protocol and provenance
@@ -413,3 +429,11 @@ def test_a_change_to_a_meters_version_leaves_the_waiting_meters_of_the_protocol_
     described = {"meters": [{"class": "m.W", "synchronization": "device", "version": "a"}], "waiting": [0]}
     changed = {"meters": [{"class": "m.W", "synchronization": "device", "version": "b"}], "waiting": [0]}
     assert adapter._waiting(described) == adapter._waiting(changed) == [{"class": "m.W", "synchronization": "device"}]
+
+
+@pytest.mark.skipif(meters.PeakRss.make() is None, reason="needs a Linux that lets the peak-RSS mark be reset")
+def test_peak_rss_counts_the_result_of_a_batch_once_not_through_the_next_batch_too(tmp_path, tree):
+    found = measure(tmp_path, tree, ["wall-time", "peak-rss"], "^bench_big$")
+    peaks = [o["value"] for o in found[("bench_big", "peak-rss")]["measurement"]["observations"]]
+    # the interpreter and one 100 MB result: a copy of the previous result kept through the batch would add 100 MB
+    assert len(peaks) == 4 and all(100e6 < peak < 200e6 for peak in peaks), peaks

@@ -458,7 +458,8 @@ def test_carry_makes_a_wrapper_report_what_the_loop_it_calls_reports():
     params.carry(wrapper, loop)  # at build: nothing has run, and the declarations are known
     assert set(wrapper.units) == {"x", "cpu-time"} and wrapper.meters == loop.meters and wrapper.parts == {}
     wrapper(2)
-    assert wrapper.parts == loop.parts and wrapper.parts["x"] == 5 and wrapper.last == "result"
+    assert wrapper.parts == loop.parts and wrapper.parts["x"] == 5
+    assert not hasattr(wrapper, "last")  # a copy of the last result would live through the next batch
     plain = params.timed_loop(lambda: "result")  # no meters: no parts, no declarations
     params.carry(wrapper, plain)
     assert (wrapper.units, wrapper.meters, wrapper.parts, wrapper.errors) == ({}, [], {}, {})
@@ -482,3 +483,32 @@ def test_declarations_are_what_a_loop_built_with_the_meters_has_as_units():
         params.declarations(meters, "cpu-time") == params.timed_loop(lambda: None, meters=meters, host="cpu-time").units
     )
     assert "cpu-time" not in params.declarations(meters)
+
+
+class Misnamed:
+    quantities = {"evals": UNIT}
+
+    def reed(self, state, value):  # a misspelt read
+        return {"evals": 1}
+
+    def begin(self):
+        pass
+
+
+@pytest.mark.parametrize(
+    "meter, message",
+    [
+        (3, "a meter needs a begin"),
+        (lambda: None, "a meter needs a begin"),
+        (Reporter, "give an instance of Reporter"),
+        (Misnamed(), "declares \\['evals'\\] and has no read"),
+        (Reporter({"x": {"unit": "1", "direction": "lower"}}, {"x": 1}), "direction must be one of"),
+        (Reporter({"x": {"unit": 1}}, {"x": 1}), "needs a unit, a string"),
+        (Reporter({"x": {"unit": ""}}, {"x": 1}), "needs a unit, a string"),
+    ],
+)
+def test_what_is_not_a_meter_or_would_fail_in_every_worker_is_refused(meter, message):
+    with pytest.raises(TypeError, match=message):
+        params.check_meter(meter)
+    with pytest.raises(TypeError, match=message):
+        params.timed_loop(lambda: None, meters=[meter])

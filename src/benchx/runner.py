@@ -10,7 +10,6 @@ import contextlib
 import json
 import logging
 import os
-import statistics
 import time
 import urllib.parse
 from collections.abc import Iterator
@@ -669,22 +668,6 @@ def run(order_path, out_dir, allow_collectors=False) -> dict:
             details = (
                 adapter.explain_warnings(run_, case, case_warnings) if hasattr(adapter, "explain_warnings") else {}
             )
-            if "setup-per-call-unbatched" in case_warnings:
-                observations = next(
-                    (
-                        d["measurement"]["observations"]
-                        for _, _, d in results
-                        if d["measurement"].get("observations") and d["measurement"]["quantity"]["unit"] == "s"
-                    ),
-                    None,
-                )  # a request may start with a count (nfev): only seconds are printed as seconds
-                values = [
-                    o["value"] if isinstance(o, dict) else o for o in observations or []
-                ]  # as the comparator reads them
-                if values:
-                    details["setup-per-call-unbatched"] = (
-                        f"median {statistics.median(values):.3g} s, minimum {min(values):.3g} s"
-                    )
             level, line, bad = _case_line(results, case_warnings, run_, duration, load, details)
             logger.log(level, "%s: %s", label, line)
             if logger.isEnabledFor(logging.DEBUG):

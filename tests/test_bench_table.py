@@ -40,9 +40,14 @@ def test_a_run_of_several_quantities_says_which_each_row_is_and_writes_each_in_i
     assert "251 W" in rows["gpu-power"]  # a unit the table does not know is written after the number
 
 
-def test_a_run_of_one_count_is_written_as_counts_not_as_seconds():
+def test_a_run_of_one_count_is_written_as_counts_not_as_seconds_and_says_which_quantity_it_is():
     (header, rule, row) = table(result("nfev", "1", [7, 7]))
-    assert "quantity" not in header and row.split()[1] == "7"
+    assert header.split()[:2] == ["case", "quantity"] and row.split()[:3] == ["bench_search", "nfev", "7"]
+
+
+def test_a_run_of_one_quantity_that_is_not_the_wall_time_says_which_it_is_even_when_it_is_a_time():
+    (header, rule, row) = table(result("cpu-time", "s", [0.002, 0.002]))
+    assert header.split()[:2] == ["case", "quantity"] and row.split()[1] == "cpu-time"
 
 
 def test_a_result_with_no_quantity_is_a_time_as_before():

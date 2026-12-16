@@ -80,6 +80,7 @@ def _items(declared, registry, args):
         elif isinstance(item, dict):
             items += [(meter, False) for meter in from_results(item)]
         else:
+            params.check_meter(item)  # a number or a misspelt meter is refused at listing, not in every worker
             items.append((item, False))
     return items
 
@@ -460,22 +461,31 @@ def description(run) -> dict:
     }
 
 
+class _Recorded:
+    """`run`, the timing function, that also keeps each batch's parts. What the last call returned is read from `run` when
+    asked (`last`), not copied at every batch: a copy would keep a large result alive through the next batch, which
+    `peak-rss` would count."""
+
+    def __init__(self, run, directory):
+        self.run, self.directory, self.rows = run, directory, []
+
+    def __call__(self, loops):
+        wall = self.run(loops)
+        self.rows.append({"loops": loops, "wall": wall, "parts": self.run.parts, "errors": self.run.errors})
+        return wall
+
+    @property
+    def last(self):
+        return getattr(self.run, "last", None)
+
+    def flush(self):
+        Path(self.directory, f"{os.getpid()}.json").write_text(json.dumps({"rows": self.rows}))
+
+
 def record(run, directory):
     """Keep what each batch returned and its parts, and write them when the process ends, so that no file is touched
     while a value is measured. One file per process, named by its pid: one row per call of `run`. The writer is
     `recorded.flush`, which `atexit` calls."""
-    rows = []
-
-    def recorded(loops):
-        wall = run(loops)
-        rows.append({"loops": loops, "wall": wall, "parts": run.parts, "errors": run.errors})
-        recorded.last = run.last
-        return wall
-
-    def flush():
-        Path(directory, f"{os.getpid()}.json").write_text(json.dumps({"rows": rows}))
-
-    recorded.last = None
-    recorded.flush = flush
-    atexit.register(flush)
+    recorded = _Recorded(run, directory)
+    atexit.register(recorded.flush)
     return recorded

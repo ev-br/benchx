@@ -28,6 +28,7 @@ is what `benchmark(...)` returns.
 """
 
 import importlib.util
+import inspect
 import json
 import os
 import sys
@@ -129,20 +130,33 @@ def _marker(item) -> dict:
 
 
 def _offered(item):
-    """What the test's `benchx` marks declare as its meters, or None. Every such mark is read, the function's and
-    a parametrization's (`pytest.param(..., marks=...)`), and the latest that has `meters` wins: the one closest to
-    the parametrization. pytest-benchmark's own mark keeps only simple values (`_marker`), so this is a path of its own."""
-    found = None
-    for marker in item.iter_markers("benchx"):
-        if "meters" in marker.kwargs:
-            found = marker.kwargs["meters"]
-    return found
+    """What the test's `benchx` marks declare as its meters, or None. The closest declaration wins, as pytest's marks
+    do: the test's, then its class's, then its module's. On the test's own node the function's mark and a
+    parametrization's (`pytest.param(..., marks=...)`) are both there, the function's first, and the latest that has
+    `meters` wins, the parametrization's. pytest-benchmark's own mark keeps only simple values (`_marker`), so this is
+    a path of its own."""
+    for node in reversed(item.listchain()):
+        found = None
+        for marker in node.own_markers:
+            if marker.name == "benchx" and "meters" in marker.kwargs:
+                found = marker.kwargs["meters"]
+        if found is not None:
+            return found
+    return None
 
 
 def _args(item) -> tuple:
-    """The case's parameter values, in pytest's order: what a function of the parameters is given."""
+    """The case's parameter values, in the order of the test function's arguments: what a function of the parameters
+    is given. (pytest keeps them in the order the `parametrize` marks were applied, the reverse of how they read.)"""
     callspec = getattr(item, "callspec", None)
-    return tuple(callspec.params.values()) if callspec else ()
+    if not callspec:
+        return ()
+    try:
+        names = list(inspect.signature(item.function).parameters)
+    except (TypeError, ValueError):
+        names = []
+    ordered = [name for name in names if name in callspec.params]
+    return tuple(callspec.params[name] for name in ordered + [n for n in callspec.params if n not in ordered])
 
 
 class Lister:
@@ -259,6 +273,7 @@ class Fixture:
         chosen, host, _ = self._meters()
 
         def time_func(loops):
+            time_func.last = None  # what the previous batch returned is not held while this one is measured
             total, started, parts, errors = 0.0, time.perf_counter(), {}, {}
             for _ in range(loops):
                 made = setup() if setup is not None else None
