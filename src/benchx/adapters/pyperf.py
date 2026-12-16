@@ -86,6 +86,7 @@ DEFAULTS = {
 DEFAULT_CASE_PREFIXES = ("bench_", "benchmark_")
 
 PARAMS = Path(__file__).with_name("benchx_params.py")  # the driver loads a copy of it by path
+METERS = Path(__file__).with_name("benchx_meters.py")  # and a copy of this, which loads the one above
 
 ENV_DIGEST_KEY = "benchx_env_sha256"
 # Variables recorded beside the core and project allowlist when set in a worker.
@@ -322,6 +323,10 @@ spec = importlib.util.spec_from_file_location("benchx_params", {params!r})
 params = importlib.util.module_from_spec(spec)
 sys.modules["benchx_params"] = params
 spec.loader.exec_module(params)
+spec = importlib.util.spec_from_file_location("benchx_meters", {meters!r})
+meters = importlib.util.module_from_spec(spec)
+sys.modules["benchx_meters"] = meters
+spec.loader.exec_module(meters)
 
 runner = pyperf.Runner()
 runner.parse_args()
@@ -344,7 +349,11 @@ args = ()
 if index is not None:
     values, _, _ = params.normalize(getattr(func, "params", []), getattr(func, "param_names", []))
     args = params.combination(values, index)
-runner.bench_time_func({case!r}, params.timed_loop(func, args, keep_gc={keep_gc!r}, per_call={per_call!r}))
+runner.bench_time_func(
+    {case!r},
+    meters.worker_loop(
+        runner, func, args, offered=getattr(func, "meters", None), want={want!r},
+        keep_gc={keep_gc!r}, per_call={per_call!r}, directory={parts_dir!r}))
 """
 
 
@@ -413,6 +422,7 @@ def run_driver(
         ("driver", "text/x-python", driver),
         (f"{name}-runtime", "text/x-python", runtime),
         ("params-helper", "text/x-python", native_path.with_name(PARAMS.name)),
+        ("meters-helper", "text/x-python", native_path.with_name(METERS.name)),
         (f"{name}-case", "application/json", sidecar_path),
     ]
     if worker_env.exists():
@@ -450,61 +460,93 @@ def run_case(
     driver = native_path.with_name(f"{stem}.driver.py")
     worker_env = native_path.with_name(f"{stem}.worker-env.json")
     facts = native_path.with_name(f"{stem}.installed.json")
+    parts_path = native_path.with_name(f"{stem}.parts.json")
     params = native_path.with_name(PARAMS.name)
-    for stale in (native_path, worker_env, facts):
+    meters = native_path.with_name(METERS.name)
+    for stale in (native_path, worker_env, facts, parts_path):
         stale.unlink(missing_ok=True)
     shutil.copyfile(PARAMS, params)
+    shutil.copyfile(METERS, meters)
     function, index = runnable.get("cases", {}).get(case, (case, None))  # a case run without listing is a function
-    driver.write_text(
-        DRIVER.format(
-            digest_key=ENV_DIGEST_KEY,
-            worker_env=str(worker_env.resolve()),
-            env_names=list(env_names),
-            module=str(runnable["module"]),
-            module_dir=str(runnable["module"].parent),
-            root=str(runnable["root"]),
-            case=case,
-            function=function,
-            index=index,
-            params=str(params.resolve()),
-            keep_gc=invocation["gc"] == "enabled",
-            per_call=invocation.get("meter_granularity") == "call",
-            project=runnable.get("project") or "",
-            facts=str(facts.resolve()),
+    want = sorted(set(quantities) - {"wall-time"})
+    with tempfile.TemporaryDirectory() as scratch:
+        driver.write_text(
+            DRIVER.format(
+                digest_key=ENV_DIGEST_KEY,
+                worker_env=str(worker_env.resolve()),
+                env_names=list(env_names),
+                module=str(runnable["module"]),
+                module_dir=str(runnable["module"].parent),
+                root=str(runnable["root"]),
+                case=case,
+                function=function,
+                index=index,
+                params=str(params.resolve()),
+                meters=str(meters.resolve()),
+                want=want,
+                parts_dir=scratch,
+                keep_gc=invocation["gc"] == "enabled",
+                per_call=invocation.get("meter_granularity") == "call",
+                project=runnable.get("project") or "",
+                facts=str(facts.resolve()),
+            )
         )
-    )
-    # Absolute: the child runs in the tree, not where the output directory was named.
-    args = [
-        runnable["python"],
-        str(driver.resolve()),
-        *flags,
-        *(["--verbose"] if harness_verbosity else []),
-        "-o",
-        str(native_path.resolve()),
-    ]
-    stdout, stderr, status = run_case_process(logger, args, env=env, cwd=runnable["root"], timeout=timeout)
+        # Absolute: the child runs in the tree, not where the output directory was named.
+        args = [
+            runnable["python"],
+            str(driver.resolve()),
+            *flags,
+            *(["--verbose"] if harness_verbosity else []),
+            "-o",
+            str(native_path.resolve()),
+        ]
+        stdout, stderr, status = run_case_process(logger, args, env=env, cwd=runnable["root"], timeout=timeout)
+        parts = read_parts(scratch) if want else None
     native = read_json(native_path)
     if native is not None:
         native_path.write_text(json.dumps(native, indent=1) + "\n")
     note_case_ended(logger, status, timeout, native_path, parsed=native is not None)
     captured = read_json(worker_env)
-    artifacts = [("driver", "text/x-python", driver), ("params-helper", "text/x-python", params)]
+    artifacts = [
+        ("driver", "text/x-python", driver),
+        ("params-helper", "text/x-python", params),
+        ("meters-helper", "text/x-python", meters),
+    ]
     if worker_env.exists():
         artifacts.append(("worker-environment", "application/json", worker_env))
     observed = read_json(facts) or {}
     if facts.exists():
         artifacts.append(("installed-project", "application/json", facts))
+    if parts is not None:
+        parts_path.write_text(json.dumps(parts, indent=1) + "\n")
+        artifacts.append(("worker-parts", "application/json", parts_path))
+    extra = {
+        **({"benchx_pyperf": observed} if observed else {}),
+        **({"benchx_parts": parts} if parts is not None else {}),
+    }
     return {
         "exit_status": status,
         "timed_out": status is None,
         "stdout": stdout,
         "stderr": stderr,
-        "native": {**native, "benchx_pyperf": observed} if native is not None and observed else native,
+        "native": {**native, **extra} if native is not None and extra else native,
         "artifacts": artifacts,
         "worker_env": captured,
         "passed_env_digest": env_digest(env),
         "benchmark_version": runnable.get("benchmarks", {}).get(function, {}).get("version"),
     }
+
+
+def read_parts(directory) -> dict:
+    """What the workers of a case wrote beside the numbers pyperf keeps (`benchx_meters.record`): {"workers":
+    {pid: {"rows": [...]}}}, from one file per worker process named by its pid. A file that does not parse is left
+    out, and the case's quantities that need it say so (`translate`)."""
+    workers = {}
+    for path in sorted(Path(directory).glob("*.json")):
+        found = read_json(path)
+        if isinstance(found, dict) and path.stem.isdigit():
+            workers[path.stem] = found
+    return {"workers": workers}
 
 
 def _failure_message(stderr: str) -> str:

@@ -20,6 +20,14 @@ except ImportError:
 
 PREFIX = "benchx:"
 GPU_TIME = {"gpu-time": {"unit": "s", "direction": "lower-is-better", "aggregate": "sum"}}
+# The names whose unit and aggregate a result may rely on: a meter declaring one with another unit or aggregate is
+# refused (`select`). `wall-time` is the loop's own and no meter may declare it.
+BUILT_IN = {
+    "cpu-time": {"unit": "s", "direction": "lower-is-better", "aggregate": "sum"},
+    **GPU_TIME,
+    "peak-rss": {"unit": "By", "direction": "lower-is-better", "aggregate": "max"},
+    "gpu-peak-memory": {"unit": "By", "direction": "lower-is-better", "aggregate": "max"},
+}
 
 
 def _always(meter) -> bool:
@@ -346,6 +354,33 @@ class JaxWait:
 
 
 REGISTRY = {cls.benchx_name: cls for cls in (TorchGpu, TorchWait, TorchPeakMemory, CupyGpu, CupyWait, JaxWait, PeakRss)}
+
+
+# --- the worker's side
+
+
+def worker_loop(runner, func, args=(), *, offered=None, want=(), keep_gc=False, per_call=False, directory=None):
+    """The timing function a driver gives pyperf's `bench_time_func` for `func(*args)`.
+
+    `offered` is what the benchmark declares as its meters (`func.meters` for a pyperf function), `want` the quantities
+    the order asks for. The manager process only starts workers and never calls the function, so there, and when
+    nothing beyond `wall-time` is asked and nothing is declared, the loop is `timed_loop` with no meters: the plain one.
+    In a worker with meters, or `cpu-time` asked, `runner.metadata["benchx_meters"]` says, before any batch runs, which
+    meters there are and what each quantity is (pyperf keeps it with the run whatever happens at exit). With a
+    quantity beyond `wall-time` asked, each batch's numbers are kept and written to `directory/<pid>.json` when the
+    process ends, and `runner.metadata["benchx_worker"]` is that pid."""
+    if not runner.args.worker:
+        return params.timed_loop(func, args, keep_gc=keep_gc, per_call=per_call)
+    extra = set(want) - {"wall-time"}
+    host = "cpu-time" if "cpu-time" in extra else None
+    chosen = select(offered, extra, args=args, host=host, known=BUILT_IN)
+    run = params.timed_loop(func, args, keep_gc=keep_gc, per_call=per_call, meters=chosen, host=host)
+    if chosen or host:
+        runner.metadata["benchx_meters"] = json.dumps(description(run), sort_keys=True)
+    if extra:
+        runner.metadata["benchx_worker"] = str(os.getpid())
+        run = record(run, directory)
+    return run
 
 
 # --- what a result and a worker say about the meters
