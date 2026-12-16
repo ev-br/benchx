@@ -229,6 +229,30 @@ keep their series. An asv benchmark with a `setup` method (`setup_scope` `"call"
 pytest-benchmark `pedantic(setup=…)` already time every call by itself. google-benchmark
 refuses the setting.
 
+**More quantities than wall-time (pyperf, asv, pytest-benchmark).** `--quantity wall-time,cpu-time,nfev`
+(or `adapter.quantities`) collects more in the same run, one result per quantity, paired with the
+wall time by `ordinal` and `group`. `cpu-time` is the host clock from the first call to the end of
+the last, read before anything waits for a device: the wall time for a plain function, the time spent
+queueing for one that launches GPU work. Any other quantity comes from a *meter* that the benchmark
+declares in `meters`: on a pyperf function, on an asv method, class or module (a function of the
+parameters on a class must be a `staticmethod`), or in `@pytest.mark.benchx(meters=…)` on a test
+(a `parametrize` mark overrides the function's). `meters` is a list, a dict of functions of what the
+function returned (`{"nfev": lambda result: result.nfev}`), or a function of the parameters that
+returns one of those. A meter is an object with up to four methods the loop calls (`begin` and `stop`
+around the clock, `wait` inside it, `read` after it) and a `quantities` dict with each unit,
+direction and how a batch adds up (`sum`, `max`, `last`). benchx ships `benchx:torch-gpu`,
+`benchx:cupy-gpu` (device time from events; the device is synchronized so wall time includes the
+work), `benchx:torch-wait`, `benchx:cupy-wait`, `benchx:jax-wait` (the synchronization alone),
+`benchx:torch-peak-memory` and `benchx:peak-rss` (Linux; asking for `peak-rss` needs no declaration).
+A meter that measures something nobody asked for is not run, except one that waits, because wall
+time depends on it: the meters that wait are in `protocol.<adapter>.meters`, so a series of waited
+wall times is not compared with an unwaited one, and the meter that produced a quantity is in that
+result's `provenance.info.meter`. A case whose meters do not report an asked quantity is `skipped`
+(`harness.not-applicable`); a meter that fails costs its own quantity only. A name no selected
+benchmark declares is refused before any case runs. When a benchmark lists its own meters, a device
+clock (events) goes last; an asv `timer` attribute replaces the clock of the whole loop, so a
+benchmark with meters needs a wall clock there. `examples/meters` runs it.
+
 `bx bench MODULE.py [FUNCTION …]` is the shorthand for the quickest case, timing a few
 functions: the module's git checkout is the target, its path the suite, and the
 functions are exact case names. `bx compare` takes the same shorthand for each target when

@@ -191,6 +191,8 @@ Round data (`stats.data`, always present with `--benchmark-json`) is per-iterati
 
 ### 6.3 cupyx profiler
 
+*Implementation.* benchx's own pyperf-family adapters report the two numbers the same way without cupyx (`benchx:cupy-gpu`, `benchx:torch-gpu`): each quantity is a result of the case, paired with the wall time by `ordinal` and `group` and sharing its `attempt_key`; the meters that block until the device is done are in `protocol.<adapter>.meters`.
+
 `cpu_times` and `gpu_times` per repetition become paired observations of `cpu-time` and `gpu-time` sharing an `attempt_key` and ordinals; `n_warmup` and `n_repeat` go to `protocol`; the timing method, CUDA events, goes to `protocol.timer`; the selected device to `resource_selection`.
 
 ### 6.4 JMH

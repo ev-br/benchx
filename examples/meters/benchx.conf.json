@@ -1,0 +1,29 @@
+{
+  "schema_version": "benchx/config/0.1.0",
+  "paths": {
+    "store": "out/home/store.parquet",
+    "results": "out"
+  },
+  "adapter": {
+    "name": "pyperf",
+    "precision": {
+      "repetitions": {
+        "mode": "fixed",
+        "levels": [
+          {
+            "unit": "process",
+            "n": 2
+          },
+          {
+            "unit": "value",
+            "n": 2
+          }
+        ]
+      },
+      "calibration": {
+        "mode": "adaptive",
+        "minimum_sample_seconds": 0.01
+      }
+    }
+  }
+}
