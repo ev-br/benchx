@@ -155,7 +155,7 @@ def test_a_quantity_no_benchmark_declares_is_refused_before_any_case_runs(suite,
         [*ASV, "--filter", "Counts", "--quantity", "wall-time,nfef", "--run-key", "typo", "--no-ingest", *FAST]
     )
     assert code != cli.EXIT_OK
-    assert "declares 'nfef'" in caplog.text and "declared by the suite: nfev" in caplog.text
+    assert "declares 'nfef'" in caplog.text and "declared by the selected benchmarks: nfev" in caplog.text
     written = [p.name for p in (suite / "results" / "typo").glob("*.json") if not p.name.startswith("workorder-")]
     assert written == []  # the log and the work order are there; no case ran
 

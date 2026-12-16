@@ -355,13 +355,13 @@ def case_quantities(runnable, case) -> dict:
 
 
 def check_declared(runnable, quantities, where: str, harness: str) -> None:
-    """Refuse a quantity that is neither built in nor declared by a benchmark of the suite (`where` names it, `harness`
-    is the adapter). The checks made before the suite is listed let any name through (`QUANTITIES_FROM_SUITE`): only
+    """Refuse a quantity that is neither built in nor declared by a selected benchmark of the suite (`where` names it,
+    `harness` is the adapter). The checks made before the suite is listed let any name through (`QUANTITIES_FROM_SUITE`): only
     now is it known what the suite declares."""
     declared = runnable.get("declared", {})
     problems = [
-        f"no benchmark of {where} declares {name!r}, and {harness} does not report it; "
-        f"built in: {', '.join(sorted(QUANTITIES))}; declared by the suite: {', '.join(sorted(declared)) or 'nothing'}"
+        f"no selected benchmark of {where} declares {name!r}, and {harness} does not report it; built in: "
+        f"{', '.join(sorted(QUANTITIES))}; declared by the selected benchmarks: {', '.join(sorted(declared)) or 'nothing'}"
         for name in quantities
         if name not in QUANTITIES and name not in declared
     ]

@@ -47,8 +47,10 @@ NAME = "pytest-benchmark"
 CONTEXT_KEY = "pytest_benchmark"
 WORKLOAD_PARAMETERS = False
 SUITE_IS_SOURCE = True
-PRODUCER = {"name": "benchx/pytest-benchmark-adapter", "version": "0.1.0", "mapping_version": "pytest-on-pyperf/v1"}
-QUANTITIES = {"wall-time": pyperf.QUANTITIES["wall-time"]}  # more with its meters (a later step)
+# 0.2.0 (v2): quantities beyond wall-time from the test's `benchx` mark.
+PRODUCER = {"name": "benchx/pytest-benchmark-adapter", "version": "0.2.0", "mapping_version": "pytest-on-pyperf/v2"}
+QUANTITIES = pyperf.QUANTITIES
+QUANTITIES_FROM_SUITE = True  # a test may declare quantities of its own: `@pytest.mark.benchx(meters=...)`
 ENV_ALLOWLIST = pyperf.ENV_ALLOWLIST
 
 MESSAGE = "benchx: "  # how the runtime starts the line on stderr that says why a case failed
@@ -135,9 +137,13 @@ def list_cases(runnable, case_filter, env, timeout=None) -> list[str]:
     if listing["other"]:
         logger.debug("%d collected test(s) do not request the benchmark fixture and are not cases", listing["other"])
     cases = []
+    runnable["declared"] = {}  # the suite's quantities of its own, by name (see pyperf._declare)
     for info in listing["benchmarks"]:
         if case_filter and not re.search(case_filter, info["nodeid"]):
             continue
+        if "meters_error" in info:
+            raise Unsupported(f"cannot read the meters of {info['nodeid']}: {info['meters_error']}")
+        pyperf._declare(runnable["declared"], info["nodeid"], info.get("quantities", {}), where)
         runnable["cases"][info["nodeid"]] = info
         cases.append(info["nodeid"])
     if not cases:
@@ -187,7 +193,9 @@ sys.modules["benchx_pytest_runtime"] = rt
 spec.loader.exec_module(rt)
 
 facts = {{}}
-status = rt.run_case(runner, {root!r}, {case!r}, {skipped!r}, facts, keep_gc={keep_gc!r}, per_call={per_call!r})
+status = rt.run_case(
+    runner, {root!r}, {case!r}, {skipped!r}, facts,
+    keep_gc={keep_gc!r}, per_call={per_call!r}, want={want!r}, parts_dir={parts_dir!r})
 project = {project!r}
 if project:  # after the suite's own imports
     facts["project"] = rt.params_.installed(project)
@@ -229,19 +237,31 @@ def run_case(
         native_path=native_path,
         harness_verbosity=harness_verbosity,
         cwd=runnable["root"],
+        quantities=quantities,
     )
 
 
 def case_protocol(applied: dict, run: dict, case: str) -> dict:
-    """The order's protocol, and the test function's version when there is one."""
-    version = run["native"]["benchx_pytest"]["benchmark"].get("version")
-    return {**applied, "pytest_benchmark": {"benchmark_version": version}} if version else applied
+    """The order's protocol, the test function's version when there is one, and the meters that wait (see
+    `pyperf.case_protocol`)."""
+    own = {}
+    if version := run["native"]["benchx_pytest"]["benchmark"].get("version"):
+        own["benchmark_version"] = version
+    if waiting := next((w for d in pyperf._descriptions(run["native"], case) if (w := pyperf._waiting(d))), []):
+        own["meters"] = waiting
+    return {**applied, "pytest_benchmark": own} if own else applied
+
+
+def check_quantities(runnable, quantities) -> None:
+    """`pyperf.check_declared` for a pytest suite."""
+    where = runnable["suite"] if runnable["suite"] != "." else str(runnable["root"])
+    pyperf.check_declared(runnable, quantities, where, NAME)
 
 
 def translate(case: str, quantities: list[str], run: dict, attempted_: int) -> list[dict]:
     skipped = run["native"]["benchx_pytest"].get("skipped")
     if skipped is not None:
-        return pyperf.skipped(quantities, skipped["reason"], attempted_)
+        return pyperf.skipped(quantities, skipped["reason"], attempted_, run.get("declared"))
     outputs = pyperf.translate(case, quantities, run, attempted_)
     # A failed test: the runtime's own line says why, which pyperf's manager's traceback does not
     said = [line.removeprefix(MESSAGE) for line in run["stderr"].splitlines() if line.startswith(MESSAGE)]

@@ -17,6 +17,10 @@ around every call, outside the timing. pedantic's `rounds`, `warmup_rounds` and 
 are not applied: precision is the work order's; those given other than pytest-benchmark's
 defaults are recorded (`run_case`'s `facts`). `benchmark.weave` fails the case.
 
+A test declares the meters of the quantities beyond wall-time with `@pytest.mark.benchx(meters=...)` (a list, a dict of
+functions of the result, or a function of the test's parameters; see `benchx_meters.py`, copied with this file). The
+mark is benchx's own: pytest-benchmark's plugin rejects a keyword of its `benchmark` mark that it does not know.
+
 The calls are timed by `benchx_params.timed_loop`, the loop of the pyperf and asv adapters: the
 garbage collector is off while they run unless the order's `precision.gc` is "enabled"
 (`keep_gc`); pytest-benchmark's own `disable_gc` is not read. What the function last returned
@@ -68,12 +72,31 @@ def _load_params():
 params_ = _load_params()
 
 
+def _load_meters():
+    """benchx_meters.py, beside this file, as `_load_params` loads its sibling (which it needs loaded first)."""
+    if "benchx_meters" in sys.modules:
+        return sys.modules["benchx_meters"]
+    spec = importlib.util.spec_from_file_location(
+        "benchx_meters", os.path.join(os.path.dirname(os.path.abspath(__file__)), "benchx_meters.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["benchx_meters"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+meters_ = _load_meters()
+MARKERS = (
+    "markers=benchmark: pytest-benchmark's (recorded, not applied)\nbenchx: benchx's meters (see benchx_meters.py)"
+)
+
+
 def run_pytest(root, path, plugin, *extra) -> int:
     """A pytest session of `path` (in the target) with `plugin`, from `root`, without the project's
     configuration or the other plugins. A module that fails to import is reported and left out."""
     os.environ.pop("PYTEST_ADDOPTS", None)
     args = [os.path.join(root, path), "--rootdir", root, "-c", os.devnull, "--confcutdir", root, "-qq", "--no-header"]
-    args += ["--continue-on-collection-errors", "-o", "markers=benchmark: pytest-benchmark's (recorded, not applied)"]
+    args += ["--continue-on-collection-errors", "-o", MARKERS]
     args += [f"-pno:{name}" for name in OTHER_PLUGINS]
     return int(pytest.main([*args, *extra], plugins=[plugin]))
 
@@ -105,6 +128,23 @@ def _marker(item) -> dict:
     return {k: v for k, v in marker.kwargs.items() if isinstance(v, (int, float, str, bool))}
 
 
+def _offered(item):
+    """What the test's `benchx` marks declare as its meters, or None. Every such mark is read, the function's and
+    a parametrization's (`pytest.param(..., marks=...)`), and the latest that has `meters` wins: the one closest to
+    the parametrization. pytest-benchmark's own mark keeps only simple values (`_marker`), so this is a path of its own."""
+    found = None
+    for marker in item.iter_markers("benchx"):
+        if "meters" in marker.kwargs:
+            found = marker.kwargs["meters"]
+    return found
+
+
+def _args(item) -> tuple:
+    """The case's parameter values, in pytest's order: what a function of the parameters is given."""
+    callspec = getattr(item, "callspec", None)
+    return tuple(callspec.params.values()) if callspec else ()
+
+
 class Lister:
     """Collects without running, and keeps the benchmarks and the collection errors."""
 
@@ -124,6 +164,10 @@ class Lister:
                 version = params_.source_version(getattr(item, "function", None), decorators=False)
             except Exception:
                 version = None
+            try:  # what its meters can report; a benchmark whose meters cannot be read is refused if it is selected
+                offered = {"quantities": meters_.offered_quantities(_offered(item), _args(item))}
+            except Exception as error:
+                offered = {"meters_error": f"{type(error).__name__}: {error}"}
             self.benchmarks.append(
                 {
                     "nodeid": item.nodeid,
@@ -131,6 +175,7 @@ class Lister:
                     "parameters": _parameters(item),
                     "version": version,
                     "declared": _marker(item),
+                    **offered,
                 }
             )
         # Values whose reprs are equal (or truncated alike, as numpy's are) would be one workload:
@@ -155,25 +200,45 @@ def list_suite(root, suite) -> dict:
 class Fixture:
     """The `benchmark` fixture: calling it times the function with pyperf, in this worker."""
 
-    def __init__(self, runner, case, node, keep_gc=False, per_call=False):
+    def __init__(self, runner, case, node, keep_gc=False, per_call=False, want=(), parts_dir=None):
         self._runner, self._case, self.used, self.done = runner, case, False, False
         self._keep_gc, self._per_call = keep_gc, per_call
+        self._want, self._parts_dir = want, parts_dir
+        self._offered, self._args = _offered(node), _args(node)
+        self._chosen = None  # (meters, host, extra), chosen once: `pedantic` builds a loop for every call
         self.requested = {}  # pedantic's precision, where it differs from pytest-benchmark's defaults
         self.name, self.group, self.extra_info, self.disabled = node.name, None, {}, False
 
+    def _meters(self):
+        """The meters the asked quantities need, for the loops of this test: (meters, host, extra)."""
+        if self._chosen is None:
+            self._chosen = meters_.worker_meters(self._offered, self._want, self._args)
+        return self._chosen
+
     def _time(self, time_func):
         """Hand `time_func` to pyperf; what the function last returned (`time_func.last`), which
-        pytest-benchmark returns."""
+        pytest-benchmark returns. With meters, pyperf gets the loop made to say what it measures."""
         if self.used:
             raise RuntimeError("the benchmark fixture can only be used once per test")
         self.used = True
-        self._runner.bench_time_func(self._case, time_func)
+        _, host, extra = self._meters()
+        timed = meters_.instrumented(self._runner, time_func, extra, host, self._parts_dir)
+        self._runner.bench_time_func(self._case, timed)
         self.done = True  # not before: a skip raised in the function leaves pyperf with nothing timed
-        return time_func.last
+        return timed.last
 
     def __call__(self, function, /, *args, **kwargs):
+        chosen, host, _ = self._meters()
         return self._time(
-            params_.timed_loop(function, args, keep_gc=self._keep_gc, kwargs=kwargs, per_call=self._per_call)
+            params_.timed_loop(
+                function,
+                args,
+                keep_gc=self._keep_gc,
+                kwargs=kwargs,
+                per_call=self._per_call,
+                meters=chosen,
+                host=host,
+            )
         )
 
     def pedantic(
@@ -191,21 +256,27 @@ class Fixture:
         # workers, whose values are not kept, setup and teardown count too, or a slow setup around a
         # fast call would run for hours.
         calibrating = self._runner.args.calibrate_loops or self._runner.args.recalibrate_loops
+        chosen, host, _ = self._meters()
 
         def time_func(loops):
-            total, started = 0.0, time.perf_counter()
+            total, started, parts, errors = 0.0, time.perf_counter(), {}, {}
             for _ in range(loops):
                 made = setup() if setup is not None else None
                 if made and (args or kwargs):  # as pytest-benchmark does
                     raise TypeError("Can't use `args` or `kwargs` if `setup` returns the arguments.")
                 call_args, call_kwargs = made if made else (args, kwargs)
-                timed = params_.timed_loop(target, call_args, keep_gc=self._keep_gc, kwargs=call_kwargs)
+                timed = params_.timed_loop(
+                    target, call_args, keep_gc=self._keep_gc, kwargs=call_kwargs, meters=chosen, host=host
+                )
                 total += timed(1)  # not around setup and teardown
+                params_.combine(parts, errors, timed)  # every call is a batch of one: combined by each aggregate
                 if teardown is not None:
                     teardown(*call_args, **call_kwargs)
-            time_func.last = timed.last
+            time_func.last, time_func.parts, time_func.errors = timed.last, params_.kept(parts, errors), errors
             return time.perf_counter() - started if calibrating else total
 
+        time_func.last, time_func.parts, time_func.errors = None, {}, {}
+        time_func.units, time_func.meters = params_.declarations(chosen, host), chosen
         return self._time(time_func)
 
     def weave(self, *args, **kwargs):
@@ -221,14 +292,16 @@ class Fixture:
 class Worker:
     """Runs the one test that is the case; the fixture hands its function to pyperf."""
 
-    def __init__(self, runner, case, skipped_path, keep_gc=False, per_call=False):
+    def __init__(self, runner, case, skipped_path, keep_gc=False, per_call=False, want=(), parts_dir=None):
         self.runner, self.case, self.skipped_path, self.keep_gc = runner, case, skipped_path, keep_gc
-        self.per_call = per_call
+        self.per_call, self.want, self.parts_dir = per_call, want, parts_dir
         self.fixture, self.outcome, self.selected, self.message = None, None, 0, None
 
     @pytest.fixture(name=FIXTURE)
     def benchmark(self, request):
-        self.fixture = Fixture(self.runner, self.case, request.node, self.keep_gc, self.per_call)
+        self.fixture = Fixture(
+            self.runner, self.case, request.node, self.keep_gc, self.per_call, self.want, self.parts_dir
+        )
         return self.fixture
 
     def pytest_collection_modifyitems(self, session, config, items):
@@ -271,12 +344,15 @@ class Worker:
             self.message = (message.splitlines() or ["the test failed"])[0]
 
 
-def run_case(runner, root, case, skipped_path, facts=None, keep_gc=False, per_call=False) -> int:
+def run_case(
+    runner, root, case, skipped_path, facts=None, keep_gc=False, per_call=False, want=(), parts_dir=None
+) -> int:
     """The exit status of the worker: 0 when the case was timed or skipped itself. Otherwise the
     reason is the line on stderr that the adapter's `translate` reports (`pytestbench.MESSAGE`);
     pytest's own report went to stdout. pedantic's requested precision, if any, goes into `facts`.
-    The collector is off while calls are timed unless `keep_gc`; `per_call` runs batches of one."""
-    worker = Worker(runner, case, skipped_path, keep_gc, per_call)
+    The collector is off while calls are timed unless `keep_gc`; `per_call` runs batches of one. `want` are the
+    quantities the order asks for beyond wall-time, and `parts_dir` is where the worker keeps what the meters report."""
+    worker = Worker(runner, case, skipped_path, keep_gc, per_call, want, parts_dir)
     # Only the case's file is collected; another test's collection error in it does not stop the session.
     # -s: what the benchmark prints, and pyperf's --verbose lines, reach the worker's own stdout
     code = run_pytest(root, case.split("::")[0], worker, "-s")

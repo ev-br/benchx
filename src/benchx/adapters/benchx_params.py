@@ -141,6 +141,15 @@ def _declared(meter) -> dict:
     return out
 
 
+def declarations(meters, host=None) -> dict:
+    """{quantity: declaration} of what the meters report, and of the host time when `host` names it: what a loop
+    built with them has as `run.units`, known without building one."""
+    units = {name: dict(decl) for meter in meters for name, decl in _declared(meter).items()}
+    if host:
+        units[host] = dict(HOST_TIME)
+    return units
+
+
 def _check_meters(meters, func, host):
     """Refuse what would time the launches only, or fail at the first batch inside the worker; call `bind`."""
     names = set(RESERVED) | ({host} if host else set())
@@ -179,9 +188,7 @@ def _metered(func, timer, keep_gc, meters, host):
     waits = [(i, m.wait) for i, m in reversed(indexed) if callable(getattr(m, "wait", None))]
     reads = [(i, m.read) for i, m in indexed if callable(getattr(m, "read", None))]
     declared = [_declared(m) for m in meters]
-    units = {name: dict(decl) for each in declared for name, decl in each.items()}
-    if host:
-        units[host] = dict(HOST_TIME)
+    units = declarations(meters, host)
 
     def run(loops):
         local_func, local_timer = func, timer
@@ -228,6 +235,26 @@ def _metered(func, timer, keep_gc, meters, host):
     return run
 
 
+def combine(parts, errors, batch) -> None:
+    """Fold a loop that has just run into `parts` and `errors`, each quantity by its `aggregate`: "sum", "max" or
+    "last". The first error of a quantity is kept. Afterwards a quantity with an error is not in `parts` (`kept`)."""
+    for name, error in getattr(batch, "errors", {}).items():
+        errors.setdefault(name, error)
+    for name, number in getattr(batch, "parts", {}).items():
+        how = batch.units[name]["aggregate"]
+        if name not in parts or how == "last":
+            parts[name] = number
+        elif how == "sum":
+            parts[name] += number
+        else:
+            parts[name] = max(parts[name], number)
+
+
+def kept(parts, errors) -> dict:
+    """`parts` without the quantities that failed in some batch: such a quantity has no number for the whole."""
+    return {name: number for name, number in parts.items() if name not in errors}
+
+
 def _per_call(batch, before=None):
     """`loops` batches of one, combined by each quantity's `aggregate`: "sum", "max" or "last"."""
 
@@ -237,16 +264,8 @@ def _per_call(batch, before=None):
             if before is not None:
                 before()
             total += batch(1)
-            errors = {**getattr(batch, "errors", {}), **errors}
-            for name, number in getattr(batch, "parts", {}).items():
-                how = batch.units[name]["aggregate"]
-                if name not in parts or how == "last":
-                    parts[name] = number
-                elif how == "sum":
-                    parts[name] += number
-                else:
-                    parts[name] = max(parts[name], number)
-        run.last, run.parts, run.errors = batch.last, {n: v for n, v in parts.items() if n not in errors}, errors
+            combine(parts, errors, batch)
+        run.last, run.parts, run.errors = batch.last, kept(parts, errors), errors
         return total
 
     run.last, run.parts, run.errors = None, {}, {}

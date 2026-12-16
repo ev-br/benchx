@@ -462,3 +462,23 @@ def test_carry_makes_a_wrapper_report_what_the_loop_it_calls_reports():
     plain = params.timed_loop(lambda: "result")  # no meters: no parts, no declarations
     params.carry(wrapper, plain)
     assert (wrapper.units, wrapper.meters, wrapper.parts, wrapper.errors) == ({}, [], {}, {})
+
+
+def test_combine_folds_a_batch_in_by_each_aggregate_and_keeps_the_first_error():
+    run = params.timed_loop(lambda: None, meters=[Series()])
+    run(1)  # the batch reports s=1 (a sum), m=3 (a max), l=5 (a last)
+    parts, errors = {"s": 10, "m": 5, "l": 7}, {"s": "first"}
+    params.combine(parts, errors, run)
+    assert parts == {"s": 11, "m": 5, "l": 5}  # a sum adds, a max keeps the larger, a last replaces
+    run.errors = {"s": "second", "m": "also"}
+    params.combine(parts, errors, run)
+    assert errors == {"s": "first", "m": "also"}  # the first error of a quantity stays
+    assert params.kept(parts, errors) == {"l": 5}  # a quantity that failed in some batch has no number
+
+
+def test_declarations_are_what_a_loop_built_with_the_meters_has_as_units():
+    meters = [Series(), Reporter({"x": UNIT}, {"x": 1})]
+    assert (
+        params.declarations(meters, "cpu-time") == params.timed_loop(lambda: None, meters=meters, host="cpu-time").units
+    )
+    assert "cpu-time" not in params.declarations(meters)
