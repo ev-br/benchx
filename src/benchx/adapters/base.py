@@ -199,10 +199,11 @@ def read_json(path: Path):
 
 
 def copy_runtime(runtime: Path, directory) -> Path:
-    """A standalone runtime (asv's, pytest's) and the `benchx_params.py` it loads from its own
-    directory, copied into `directory`: the runtime's path there. A copy, so the script's directory
+    """A standalone runtime (asv's, pytest's) and the `benchx_params.py` and `benchx_meters.py` it loads from its
+    own directory, copied into `directory`: the runtime's path there. A copy, so the script's directory
     on sys.path holds nothing else (adapters/ has a pyperf.py)."""
-    shutil.copyfile(runtime.with_name("benchx_params.py"), Path(directory, "benchx_params.py"))
+    for helper in ("benchx_params.py", "benchx_meters.py"):
+        shutil.copyfile(runtime.with_name(helper), Path(directory, helper))
     return Path(shutil.copyfile(runtime, Path(directory, runtime.name)))
 
 

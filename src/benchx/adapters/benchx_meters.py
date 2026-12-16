@@ -1,0 +1,387 @@
+"""Meters: where the quantities beyond wall-time come from (GPU_SYNC_DESIGN.md).
+
+Standalone, like `benchx_params.py`, which it loads (the standard library only; torch, cupy and jax are imported
+inside the meters' methods, never here): the adapters copy it beside the scripts that run in the benchmark's
+interpreter, which load it by its path under the module name `benchx_meters`.
+
+A meter is an object with up to four methods the timing loop calls (`benchx_params.timed_loop`) and a `quantities`
+dict that says what it reports. `select` picks the meters a request needs from what a benchmark declares; the
+`benchx:` names of the meters benchx defines are `REGISTRY`; `record` keeps what a worker's batches reported."""
+
+import atexit
+import json
+import os
+from pathlib import Path
+
+try:
+    import benchx_params as params  # loaded by path beside this file, under this name
+except ImportError:
+    from . import benchx_params as params  # in-process, as the package
+
+PREFIX = "benchx:"
+GPU_TIME = {"gpu-time": {"unit": "s", "direction": "lower-is-better", "aggregate": "sum"}}
+
+
+def _always(meter) -> bool:
+    """Whether the meter is kept whatever is asked: it waits (wall-time needs that), or it reports nothing."""
+    return callable(getattr(meter, "wait", None)) or not getattr(meter, "quantities", {})
+
+
+def _check_order(meters):
+    """A device clock (`clock = True`: events, whose `stop` records where the work ends) needs a meter that waits
+    somewhere in the list, itself if it has a `wait` (else wall-time is the launches only), and goes after every meter
+    that has a `begin` or a `stop`: one after it starts inside its bracket, or stops inside it (the `stop`s run in
+    reverse order). A meter that only reads or waits may follow: where a `wait` stands does not matter, every `stop`
+    runs before any `wait`."""
+    clocks = [i for i, m in enumerate(meters) if getattr(m, "clock", False)]
+    if not clocks:
+        return
+    if not any(callable(getattr(m, "wait", None)) for m in meters):
+        raise TypeError("a device clock needs a meter that waits in the list, else wall-time is the launches only")
+    after = [m for m in meters[clocks[0] + 1 :] if not getattr(m, "clock", False)]
+    if any(callable(getattr(m, "begin", None)) or callable(getattr(m, "stop", None)) for m in after):
+        raise TypeError(
+            "list the device clock after every meter that has a begin or a stop: one after it starts or "
+            "stops inside its bracket"
+        )
+
+
+def _make(cls):
+    """An instance of a registry class: its `make()` when it has one (None where its device or library is absent),
+    else the class called with no arguments."""
+    make = getattr(cls, "make", None)
+    return make() if make else cls()
+
+
+def select(declared, want, registry=None, args=(), host="cpu-time", known=None):
+    """The meters to run for the quantities asked for besides wall-time (`want`, a set of names).
+
+    `declared` is what the benchmark names: a list of items, or a function of the case's arguments (`args`) that
+    returns the list. An item is the name of one specific meter that benchx defines (`"benchx:torch-gpu"`: a key of
+    `registry`, {name: class}, `REGISTRY` by default; the class carries `quantities` as a class attribute, so a meter
+    that is not kept is never built), a dict of functions of the result ({name: function}), or a meter instance. Any
+    other string is refused. A meter that reports something nobody asked for is dropped; one that waits or reports
+    nothing stays, because wall-time needs it. A wanted quantity nobody declared is looked up among the registry's
+    classes that say `auto = True` (`peak-rss`); those go first, outside the device clocks, which go last (a meter
+    inside the events' bracket would add its `begin` to the device time). A registry class whose `make()` gives None
+    (the device is not here) is dropped, and its quantity is then provided by nobody. `host` is the loop's own
+    quantity name. `known` is the adapter's table of built-in names ({name: declaration}): a meter that declares one
+    of them with another unit or aggregate is refused, so that a number in milliseconds is never labelled seconds."""
+    if registry is None:
+        registry = REGISTRY
+    if declared is None:
+        declared = []
+    elif callable(declared) and not any(hasattr(declared, hook) for hook in params.HOOKS):
+        declared = declared(*args)
+    if not isinstance(declared, (list, tuple)):
+        declared = [declared]
+    items = []  # (meter or registry class, whether it is a registry class)
+    for item in declared:
+        if isinstance(item, str):
+            if item not in registry:
+                raise TypeError(
+                    f"unknown meter {item!r}: benchx's are {sorted(registry)}; any other meter is an object"
+                )
+            items.append((registry[item], True))
+        elif isinstance(item, dict):
+            items += [(meter, False) for meter in from_results(item)]
+        else:
+            items.append((item, False))
+    kept = [(m, reg) for m, reg in items if _always(m) or set(m.quantities) & want]
+    provided = {name for m, _ in kept for name in getattr(m, "quantities", {})}
+    auto = []
+    for name in sorted(want - provided - {host}):
+        for cls in registry.values():
+            if getattr(cls, "auto", False) and name in cls.quantities and all(cls is not c for c, _ in kept + auto):
+                auto.append((cls, True))
+    _check_order([m for m, _ in auto + kept])
+    chosen = []
+    for meter, from_registry in auto + kept:
+        for name, declaration in params._declared(meter).items():
+            for key in ("unit", "aggregate"):
+                if known and name in known and declaration[key] != {"aggregate": "last", **known[name]}[key]:
+                    raise TypeError(f"{name!r}: {key} {declaration[key]!r}, the adapter's is {known[name][key]!r}")
+        instance = _make(meter) if from_registry else meter
+        if instance is not None:
+            chosen.append(instance)
+    return chosen
+
+
+class FromResult:
+    """One quantity taken from what the last call returned, e.g. `FromResult("nfev", lambda res: res.nfev)`.
+    Reported as it is: the last call's number, not divided by the number of calls."""
+
+    benchx_name = PREFIX + "result-function"
+
+    def __init__(self, name, func, unit="1", direction="lower-is-better"):
+        self.name, self.func = name, func
+        self.quantities = {name: {"unit": unit, "direction": direction, "aggregate": "last"}}
+
+    def read(self, state, value):
+        return {self.name: self.func(value)}
+
+
+def from_results(measures) -> list:
+    """`measures` as a benchmark declares it, {name: function of the result} or {name: (function, unit)}: one meter per
+    name, so one nobody asked for is dropped, not computed."""
+    return [FromResult(name, *(spec if isinstance(spec, tuple) else (spec,))) for name, spec in measures.items()]
+
+
+# --- the meters benchx defines
+
+
+class PeakRss:
+    """Peak resident memory of the process during a batch, in bytes, from the kernel's high-water mark: reset before
+    the batch (outside the clock), read after it (outside the clock). Linux; `make()` is None where the mark cannot
+    be reset."""
+
+    benchx_name = PREFIX + "peak-rss"
+    quantities = {"peak-rss": {"unit": "By", "direction": "lower-is-better", "aggregate": "max"}}
+    protocol = {"probe": "VmHWM, reset by /proc/self/clear_refs"}
+    auto = True  # added when peak-rss is asked for and nobody declared a meter for it
+
+    @classmethod
+    def make(cls):
+        try:
+            cls().begin()
+            cls().read(None, None)
+        except OSError:
+            return None
+        return cls()
+
+    def begin(self):
+        with open("/proc/self/clear_refs", "w") as f:
+            f.write("5")
+
+    def read(self, state, value):
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmHWM"):
+                    return {"peak-rss": int(line.split()[1]) * 1024}
+        raise OSError("no VmHWM")
+
+
+class _DeviceWait:
+    """Blocks until the device is done: `begin` finishes earlier work so that it is not counted, `wait` finishes this
+    batch's. A library's meter says how in `_available`, `_sync`, and for the events `_new_event`, `_elapsed_s`."""
+
+    quantities = {}
+    protocol = {"synchronization": "device"}
+
+    @classmethod
+    def make(cls):
+        return cls() if cls._available() else None
+
+    def begin(self):
+        self._sync()
+
+    def wait(self, state, value):
+        self._sync()
+
+
+class _DeviceGpu(_DeviceWait):
+    """One meter for the device's time: `begin` drains earlier work and queues the start event, `stop` queues the end
+    event behind the batch's work without blocking, `wait` blocks, `read` reads the stamps."""
+
+    quantities = GPU_TIME
+    clock = True
+
+    def begin(self):
+        self._sync()
+        start = self._new_event()
+        start.record()
+        return [start]
+
+    def stop(self, state, value):
+        end = self._new_event()
+        end.record()
+        state.append(end)
+
+    def read(self, state, value):
+        start, end = state
+        return {"gpu-time": self._elapsed_s(start, end)}
+
+
+def _torch_available():
+    try:
+        import torch
+    except ImportError:
+        return False
+    accelerator = getattr(torch, "accelerator", None)
+    try:
+        if accelerator is not None and accelerator.is_available():
+            return True
+    except Exception:
+        pass
+    return torch.cuda.is_available()
+
+
+def _torch_sync():
+    import torch
+
+    accelerator = getattr(torch, "accelerator", None)
+    if accelerator is not None and accelerator.is_available():
+        accelerator.synchronize()
+    else:
+        torch.cuda.synchronize()
+
+
+def _torch_event():
+    import torch
+
+    if hasattr(torch, "Event"):
+        try:
+            return torch.Event(enable_timing=True)
+        except Exception:
+            pass
+    return torch.cuda.Event(enable_timing=True)
+
+
+class TorchWait(_DeviceWait):
+    benchx_name = PREFIX + "torch-wait"
+    _available = staticmethod(_torch_available)
+    _sync = staticmethod(_torch_sync)
+
+
+class TorchGpu(_DeviceGpu):
+    benchx_name = PREFIX + "torch-gpu"
+    protocol = {"synchronization": "device", "timer": "torch-events"}
+    _available = staticmethod(_torch_available)
+    _sync = staticmethod(_torch_sync)
+    _new_event = staticmethod(_torch_event)
+    _elapsed_s = staticmethod(lambda start, end: start.elapsed_time(end) * 1e-3)  # ms to s
+
+
+class TorchPeakMemory:
+    """The allocator's peak, in bytes, over the batch: reset in `begin`, read after the clock. CUDA only."""
+
+    benchx_name = PREFIX + "torch-peak-memory"
+    quantities = {"gpu-peak-memory": {"unit": "By", "direction": "lower-is-better", "aggregate": "max"}}
+
+    @classmethod
+    def make(cls):
+        try:
+            import torch
+        except ImportError:
+            return None
+        return cls() if torch.cuda.is_available() else None
+
+    def begin(self):
+        import torch
+
+        torch.cuda.reset_peak_memory_stats()
+
+    def read(self, state, value):
+        import torch
+
+        return {"gpu-peak-memory": torch.cuda.max_memory_allocated()}
+
+
+def _cupy_available():
+    try:
+        import cupy
+
+        return cupy.cuda.runtime.getDeviceCount() > 0
+    except Exception:
+        return False
+
+
+def _cupy_sync():
+    import cupy
+
+    cupy.cuda.get_current_stream().synchronize()
+
+
+def _cupy_event():
+    import cupy
+
+    return cupy.cuda.Event()
+
+
+def _cupy_elapsed_s(start, end):
+    import cupy
+
+    return cupy.cuda.get_elapsed_time(start, end) * 1e-3  # ms to s
+
+
+class CupyWait(_DeviceWait):
+    benchx_name = PREFIX + "cupy-wait"
+    _available = staticmethod(_cupy_available)
+    _sync = staticmethod(_cupy_sync)
+
+
+class CupyGpu(_DeviceGpu):
+    benchx_name = PREFIX + "cupy-gpu"
+    protocol = {"synchronization": "device", "timer": "cupy-events"}
+    _available = staticmethod(_cupy_available)
+    _sync = staticmethod(_cupy_sync)
+    _new_event = staticmethod(_cupy_event)
+    _elapsed_s = staticmethod(_cupy_elapsed_s)
+
+
+class JaxWait:
+    """Blocks on the value the last call returned (JAX has no device clock, so no events). A function that returns
+    nothing is refused: the meter would block on nothing and the wall time would be the dispatch only."""
+
+    benchx_name = PREFIX + "jax-wait"
+    quantities = {}
+    protocol = {"synchronization": "device"}
+
+    @classmethod
+    def make(cls):
+        try:
+            import jax  # noqa: F401
+        except ImportError:
+            return None
+        return cls()
+
+    def wait(self, state, value):
+        if value is None:
+            raise RuntimeError(
+                f"{self.benchx_name}: the function returned None; return the result so it can be waited on"
+            )
+        import jax
+
+        jax.block_until_ready(value)
+
+
+REGISTRY = {cls.benchx_name: cls for cls in (TorchGpu, TorchWait, TorchPeakMemory, CupyGpu, CupyWait, JaxWait, PeakRss)}
+
+
+# --- what a result and a worker say about the meters
+
+
+def describe(meter) -> dict:
+    """What a result must say about a meter, so that a series measured with one is not the series without: the meter's
+    `benchx:` name for the ones benchx defines (the same wherever the module was loaded from), else its class, and its
+    `protocol` dict."""
+    kind = type(meter)
+    name = getattr(meter, "benchx_name", None) or f"{kind.__module__}.{kind.__qualname__}"
+    return {"class": name, **getattr(meter, "protocol", {})}
+
+
+def description(run) -> dict:
+    """The meters and the declaration of each quantity they report: what the driver puts in the worker's metadata,
+    before any batch runs, so that pyperf keeps it with the run whatever happens at exit."""
+    return {"meters": [describe(m) for m in run.meters], "quantities": run.units}
+
+
+def record(run, directory):
+    """Keep what each batch returned and its parts, and write them when the process ends, so that no file is touched
+    while a value is measured. One file per process, named by its pid: one row per call of `run`. The writer is
+    `recorded.flush`, which `atexit` calls."""
+    rows = []
+
+    def recorded(loops):
+        wall = run(loops)
+        rows.append({"loops": loops, "wall": wall, "parts": run.parts, "errors": run.errors})
+        recorded.last = run.last
+        return wall
+
+    def flush():
+        Path(directory, f"{os.getpid()}.json").write_text(json.dumps({"rows": rows}))
+
+    recorded.last = None
+    recorded.flush = flush
+    atexit.register(flush)
+    return recorded

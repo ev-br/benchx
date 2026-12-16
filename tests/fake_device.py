@@ -151,3 +151,43 @@ class Gpu:
 
     def read(self, state, value):
         return {"gpu-time": elapsed(*state)}
+
+
+def registry(device, built=None):
+    """What `benchx:` names stand for here: classes with `quantities` as a class attribute and a `make()`. `built`, if
+    given, records the names whose `make()` ran, so that a meter that was not kept is seen not to be built."""
+
+    def note(name):
+        if built is not None:
+            built.append(name)
+
+    class FakeWait(Wait):
+        @classmethod
+        def make(cls):
+            note("benchx:fake-wait")
+            return Wait(device)
+
+    class FakeEvents(EventsOnly):
+        @classmethod
+        def make(cls):
+            note("benchx:fake-events")
+            return EventsOnly(device)
+
+    class FakeGpu(Gpu):
+        @classmethod
+        def make(cls):
+            note("benchx:fake-gpu")
+            return Gpu(device)
+
+    class FakeBlock(Block):
+        @classmethod
+        def make(cls):
+            note("benchx:fake-block")
+            return Block()
+
+    return {
+        "benchx:fake-wait": FakeWait,
+        "benchx:fake-events": FakeEvents,
+        "benchx:fake-gpu": FakeGpu,
+        "benchx:fake-block": FakeBlock,
+    }
