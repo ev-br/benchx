@@ -35,13 +35,15 @@ hard to find and difficult to reuse.
 `jax.block_until_ready` vs `torch.cuda.synchronize` vs `cupy.synchronize`.
 
 
-### Measure CPU and GPU time separately
+### Measure host and GPU time separately
 
 > As a maintainer, I want to make sure a function utilizes the device efficiently, and
 > flag unexpected host-device transfers. To this end, I want to measure CPU and GPU times
 > separately, and flag large changes in the ratio of the two.
 
-**Today:** Is only available through `%gpu_timeit`, equivalently the [`cupyx.profile.Benchmark`](https://github.com/cupy/cupy/blob/v14.1.1/cupyx/profiler/_time.py#L233) interface. 
+**Today:** `%gpu_timeit` and [`cupyx.profiler.benchmark`](https://github.com/cupy/cupy/blob/v14.1.1/cupyx/profiler/_time.py#L233)
+report these times. CuPy calls the elapsed host measurement `cpu_times`. In benchx the
+corresponding quantities are `host-time` and `gpu-time`.
 **Pain:** `%gpu_timeit` interface geared towards one-off measurements.
 
 

@@ -48,7 +48,7 @@ def declared():
         (set(), ["Wait"]),  # nothing asked: only what wall-time needs, a waiter
         ({"nfev"}, ["Wait", "FromResult"]),
         ({"gpu-time"}, ["Wait", "EventsOnly"]),
-        ({"cpu-time"}, ["Wait"]),  # the loop's own quantity needs no meter
+        ({"host-time"}, ["Wait"]),  # the loop's own quantity needs no meter
         ({"gpu-time", "nfev", "residual"}, ["Wait", "EventsOnly", "FromResult", "FromResult"]),
     ],
 )
@@ -61,9 +61,19 @@ def test_select_keeps_a_waiter_and_the_meters_of_the_quantities_asked_for_and_bu
     assert names(chosen) == kept
     expected = ["benchx:fake-wait"] + (["benchx:fake-events"] if "gpu-time" in want else [])
     assert built == expected  # a meter that was not kept was not built
-    run = params.timed_loop(lambda: {"nfev": 1}, meters=chosen, host="cpu-time" if "cpu-time" in want else None)
+    run = params.timed_loop(lambda: {"nfev": 1}, meters=chosen, host="host-time" if "host-time" in want else None)
     run(2)
     assert sorted(called) == sorted(want & {"nfev", "residual"})  # a function nobody asked for is never called
+
+
+def test_a_benchmark_can_report_cpu_time_separately_from_the_loops_host_time():
+    cpu = meters.FromResult("cpu-time", lambda result: result, unit="s")
+    assert set(meters.offered_quantities([cpu])) == {"cpu-time"}
+    chosen, host, _ = meters.worker_meters([cpu], {"host-time", "cpu-time"})
+    ticks = iter([1.0, 4.0])
+    run = params.timed_loop(lambda: 0.5, meters=chosen, host=host, timer=lambda: next(ticks))
+    run(1)
+    assert run.parts == {"host-time": 3.0, "cpu-time": 0.5}
 
 
 def test_a_meter_with_a_wait_is_kept_whatever_is_asked_and_one_without_goes_with_its_quantities():
@@ -214,7 +224,7 @@ def test_a_result_function_reports_the_last_calls_number_and_may_declare_its_uni
     assert run.units["t"]["unit"] == "s"
 
 
-# --- the minimizer example: nfev, cpu-time and gpu-time asked for at once
+# --- the minimizer example: nfev, host-time and gpu-time asked for at once
 
 
 def minimizers(dev):
@@ -238,21 +248,21 @@ def minimizers(dev):
     return host_driven, device_side
 
 
-def test_nfev_cpu_time_and_gpu_time_are_asked_for_together_and_mean_what_the_function_does(dev):
+def test_nfev_host_time_and_gpu_time_are_asked_for_together_and_mean_what_the_function_does(dev):
     host_driven, device_side = minimizers(dev)
     items = ["benchx:fake-gpu", {"nfev": lambda res: res.nfev}]
-    want = {"cpu-time", "gpu-time", "nfev"}
+    want = {"host-time", "gpu-time", "nfev"}
     for func, nfev in ((host_driven, 4), (device_side, 10)):
         dev.synchronize()
-        run = params.timed_loop(func, meters=meters.select(items, want, registry(dev)), host="cpu-time")
+        run = params.timed_loop(func, meters=meters.select(items, want, registry(dev)), host="host-time")
         wall = run(1)
         assert set(run.parts) == want and run.errors == {}
         assert run.parts["nfev"] == nfev
         assert run.parts["gpu-time"] >= 0.9 * wall  # the events bracket the call
         if func is host_driven:
-            assert run.parts["cpu-time"] > 0.7 * wall  # it blocked on every evaluation itself
+            assert run.parts["host-time"] > 0.7 * wall  # it blocked on every evaluation itself
         else:
-            assert run.parts["cpu-time"] < 0.5 * wall  # the host only queued the work
+            assert run.parts["host-time"] < 0.5 * wall  # the host only queued the work
 
 
 # --- peak memory, for real (Linux)
@@ -449,12 +459,12 @@ def test_a_meter_that_declares_a_version_is_described_by_it():
 def test_the_description_has_the_meters_the_waiting_ones_who_reports_what_and_the_declarations(dev):
     from fake_device import Gpu
 
-    run = params.timed_loop(lambda: None, meters=[Counter(), Gpu(dev)], host="cpu-time")
+    run = params.timed_loop(lambda: None, meters=[Counter(), Gpu(dev)], host="host-time")
     described = meters.description(run)
     assert [m["class"] for m in described["meters"]] == [f"{__name__}.Counter", "fake_device.Gpu"]
     assert described["waiting"] == [1]  # the counter only reads; the device meter blocks, so wall-time depends on it
-    assert described["reported_by"] == {"n": 0, "gpu-time": 1}  # cpu-time is the loop's own: no meter
-    assert described["quantities"] == run.units and set(run.units) == {"n", "gpu-time", "cpu-time"}
+    assert described["reported_by"] == {"n": 0, "gpu-time": 1}  # host-time is the loop's own: no meter
+    assert described["quantities"] == run.units and set(run.units) == {"n", "gpu-time", "host-time"}
 
 
 def test_a_meter_with_no_quantities_is_a_waiting_one_and_reports_nothing():
@@ -468,23 +478,23 @@ def test_a_meter_with_no_quantities_is_a_waiting_one_and_reports_nothing():
     assert described["waiting"] == [0] and described["reported_by"] == {} and described["quantities"] == {}
 
 
-def test_the_description_declares_cpu_time_when_it_is_asked_for():
-    run = params.timed_loop(lambda: None, meters=[Counter()], host="cpu-time")
+def test_the_description_declares_host_time_when_it_is_asked_for():
+    run = params.timed_loop(lambda: None, meters=[Counter()], host="host-time")
     assert meters.description(run)["quantities"] == {
         "n": {"unit": "1", "direction": "lower-is-better", "aggregate": "sum"},
-        "cpu-time": {"unit": "s", "direction": "lower-is-better", "aggregate": "sum"},
+        "host-time": {"unit": "s", "direction": "lower-is-better", "aggregate": "sum"},
     }
 
 
 def test_the_recorder_keeps_a_row_per_batch_and_writes_the_file_of_the_process_only_when_flushed(tmp_path):
-    run = params.timed_loop(lambda: None, meters=[Counter()], host="cpu-time")
+    run = params.timed_loop(lambda: None, meters=[Counter()], host="host-time")
     recorded = meters.record(run, tmp_path)
     walls = [recorded(3), recorded(5)]
     assert list(tmp_path.iterdir()) == []  # nothing is written while a value is measured
     recorded.flush()
     rows = json.loads((tmp_path / f"{os.getpid()}.json").read_text())["rows"]
     assert [r["loops"] for r in rows] == [3, 5] and [r["wall"] for r in rows] == walls
-    assert all(set(r["parts"]) == {"n", "cpu-time"} and r["errors"] == {} for r in rows)
+    assert all(set(r["parts"]) == {"n", "host-time"} and r["errors"] == {} for r in rows)
     assert recorded.last is None
 
 

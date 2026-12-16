@@ -351,6 +351,7 @@ function caseLabel(s) {
 }
 const SHORT_QTY = {
   "wall-time": "wall",
+  "host-time": "host",
   "cpu-time": "cpu",
   "throughput-bytes": "B/s",
   "throughput-items": "items/s",

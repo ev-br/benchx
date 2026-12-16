@@ -106,7 +106,7 @@ A case is never dropped by a `continue` in the mapping code. Every native row an
 
 ### 4.7 Compound outputs
 
-A harness that reports a derived quantity per repetition, such as cupyx returning CPU and GPU time together, yields two ordinary results. An adapter emits a compound result (schema §4.5) only when the harness itself computed it per repetition; it does not derive compounds, which is server or comparator work.
+A harness that reports two measurements per repetition, such as cupyx returning host and GPU time together, yields two ordinary results. An adapter emits a compound result (schema §4.5) only when the harness itself computed it per repetition; it does not derive compounds, which is server or comparator work.
 
 ## 5. Driving half
 
@@ -191,9 +191,9 @@ Round data (`stats.data`, always present with `--benchmark-json`) is per-iterati
 
 ### 6.3 cupyx profiler
 
-*Implementation.* benchx's own pyperf-family adapters report the two numbers the same way without cupyx (`benchx:cupy-gpu`, `benchx:torch-gpu`): each quantity is a result of the case, paired with the wall time by `ordinal` and `group` and sharing its `attempt_key`; the meters that block until the device is done are in `protocol.<adapter>.meters`.
+CuPy's `cpu_times` and `gpu_times` per repetition map to paired observations of `host-time` and `gpu-time` sharing an `attempt_key` and ordinals. CuPy measures elapsed time through function return with `perf_counter` and device time with CUDA events. Each result names its clock in `protocol.timer`. The settings `n_warmup` and `n_repeat` go to `protocol`, and the selected device to `resource_selection`.
 
-`cpu_times` and `gpu_times` per repetition become paired observations of `cpu-time` and `gpu-time` sharing an `attempt_key` and ordinals; `n_warmup` and `n_repeat` go to `protocol`; the timing method, CUDA events, goes to `protocol.timer`; the selected device to `resource_selection`.
+*Implementation.* The pyperf, asv and pytest-benchmark adapters measure `host-time` in the loop and `gpu-time` with `benchx:cupy-gpu` or `benchx:torch-gpu`. With `meter_granularity="call"`, the host timing interval matches CuPy's. The default `"batch"` measures the time to issue all calls and divides it by the call count. Each requested quantity shares the case's `attempt_key`, `ordinal` and `group`. The shared protocol records waiting meters under `protocol.<adapter>.meters`.
 
 ### 6.4 JMH
 

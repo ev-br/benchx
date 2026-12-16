@@ -1,8 +1,8 @@
 """The pyperf adapter's worker side with meters: what a worker keeps beside the numbers pyperf stores, and how the
 adapter hands it on.
 
-A case is run through `run_case` with `quantities` and the native dict is read: nothing here goes through the runner,
-which does not yet accept a quantity other than wall-time (that is the next step)."""
+The worker tests inspect the native output of `run_case`. The runner tests check the results for each
+requested quantity, including host-time and wall-time from the same batch."""
 
 import copy
 import json
@@ -115,7 +115,7 @@ def runs_of(done, case):
 
 
 def test_a_worker_keeps_the_asked_quantities_of_every_batch_beside_the_numbers_pyperf_stores(tmp_path, tree):
-    done, native = run(tmp_path, tree, "bench_result", ["wall-time", "cpu-time", "nfev"])
+    done, native = run(tmp_path, tree, "bench_result", ["wall-time", "host-time", "nfev"])
     runs = runs_of(done, "bench_result")
     workers = done["native"]["benchx_parts"]["workers"]
     assert {md["benchx_worker"] for _, md in runs} == set(workers)  # every run says which file is its own
@@ -125,12 +125,12 @@ def test_a_worker_keeps_the_asked_quantities_of_every_batch_beside_the_numbers_p
         assert len(rows) == len(stored)  # the warmups, then the values: one row per call of pyperf's function
         for row, number in zip(rows, stored):
             assert row["wall"] / (row["loops"] * md.get("inner_loops", 1)) == pytest.approx(number, rel=1e-9)
-            assert set(row["parts"]) == {"cpu-time", "nfev"} and row["errors"] == {}
-            assert row["parts"]["nfev"] == 7 and 0 < row["parts"]["cpu-time"] <= row["wall"]
+            assert set(row["parts"]) == {"host-time", "nfev"} and row["errors"] == {}
+            assert row["parts"]["nfev"] == 7 and 0 < row["parts"]["host-time"] <= row["wall"]
         described = json.loads(md["benchx_meters"])
-        assert set(described["quantities"]) == {"cpu-time", "nfev"}
+        assert set(described["quantities"]) == {"host-time", "nfev"}
         assert described["quantities"]["nfev"] == {"unit": "1", "direction": "lower-is-better", "aggregate": "last"}
-        assert described["quantities"]["cpu-time"] == {"unit": "s", "direction": "lower-is-better", "aggregate": "sum"}
+        assert described["quantities"]["host-time"] == {"unit": "s", "direction": "lower-is-better", "aggregate": "sum"}
         (meter,) = described["meters"]
         assert meter["class"] == "benchx:result-function" and "version" in meter
         assert described["waiting"] == [] and described["reported_by"] == {"nfev": 0}
@@ -168,18 +168,18 @@ def test_a_quantity_nobody_asked_for_is_not_computed(tmp_path, tree):
 
 
 def test_a_read_that_fails_costs_its_own_quantity_only(tmp_path, tree):
-    done, _ = run(tmp_path, tree, "bench_failing", ["wall-time", "cpu-time", "nfev"])
+    done, _ = run(tmp_path, tree, "bench_failing", ["wall-time", "host-time", "nfev"])
     rows = [row for w in done["native"]["benchx_parts"]["workers"].values() for row in w["rows"]]
     assert rows
     for row in rows:
-        assert set(row["parts"]) == {"cpu-time"} and set(row["errors"]) == {"nfev"}
+        assert set(row["parts"]) == {"host-time"} and set(row["errors"]) == {"nfev"}
         assert "KeyError" in row["errors"]["nfev"]
     assert all(r.get("values") for r, _ in runs_of(done, "bench_failing") if not r.get("calibrate_loops"))
 
 
 def test_only_the_lister_and_the_workers_build_the_meters(tmp_path, tree):
     where = tmp_path / "where.txt"
-    run(tmp_path, tree, "bench_built_where", ["wall-time", "cpu-time"], env={"WHERE": str(where)})
+    run(tmp_path, tree, "bench_built_where", ["wall-time", "host-time"], env={"WHERE": str(where)})
     built = where.read_text().split()
     assert built.count("other") == 1  # the listing reads the offer once; the manager, which starts workers, never
     assert built.count("--worker") >= 1
@@ -197,11 +197,11 @@ def test_a_driver_that_is_not_a_worker_gets_the_plain_loop_and_writes_nothing(tm
     registered = []
     monkeypatch.setattr(meters.atexit, "register", registered.append)
     runner = SimpleNamespace(args=SimpleNamespace(worker=False), metadata={})
-    run_ = meters.worker_loop(runner, lambda: None, offered=[object()], want=["wall-time", "cpu-time", "nfev"],
+    run_ = meters.worker_loop(runner, lambda: None, offered=[object()], want=["wall-time", "host-time", "nfev"],
                               directory=tmp_path)  # fmt: skip
     assert runner.metadata == {} and registered == [] and not hasattr(run_, "meters")
     runner.args.worker = True
-    run_ = meters.worker_loop(runner, lambda: None, want=["wall-time", "cpu-time"], directory=tmp_path)
+    run_ = meters.worker_loop(runner, lambda: None, want=["wall-time", "host-time"], directory=tmp_path)
     assert set(runner.metadata) == {"benchx_meters", "benchx_worker"} and len(registered) == 1
     assert runner.metadata["benchx_worker"] == str(os.getpid())
     run_(3)
@@ -236,20 +236,20 @@ def measure(tmp_path, tree, quantities, case_filter, name="measured"):
 
 
 def test_each_asked_quantity_is_a_result_paired_with_the_wall_time_by_ordinal_and_group(tmp_path, tree):
-    found = measure(tmp_path, tree, ["wall-time", "cpu-time", "nfev"], "^bench_result$")
-    assert sorted(q for _, q in found) == ["cpu-time", "nfev", "wall-time"]
-    wall, cpu, nfev = (found[("bench_result", q)] for q in ("wall-time", "cpu-time", "nfev"))
+    found = measure(tmp_path, tree, ["wall-time", "host-time", "nfev"], "^bench_result$")
+    assert sorted(q for _, q in found) == ["host-time", "nfev", "wall-time"]
+    wall, host, nfev = (found[("bench_result", q)] for q in ("wall-time", "host-time", "nfev"))
     assert {d["measurement"]["status"] for d in found.values()} == {"success"}
     assert wall["measurement"]["quantity"] == {"name": "wall-time", "unit": "s", "direction": "lower-is-better"}
     assert nfev["measurement"]["quantity"] == {"name": "nfev", "unit": "1", "direction": "lower-is-better"}
     assert len(wall["measurement"]["observations"]) == 4  # 2 processes of 2 values
     pairs = zip(
-        wall["measurement"]["observations"], cpu["measurement"]["observations"], nfev["measurement"]["observations"]
+        wall["measurement"]["observations"], host["measurement"]["observations"], nfev["measurement"]["observations"]
     )
-    for w, c, n in pairs:
-        assert (c["ordinal"], c["group"]) == (n["ordinal"], n["group"]) == (w["ordinal"], w["group"])
+    for w, h, n in pairs:
+        assert (h["ordinal"], h["group"]) == (n["ordinal"], n["group"]) == (w["ordinal"], w["group"])
         assert n["value"] == 7
-        assert c["value"] == pytest.approx(w["value"], rel=1e-9)  # nothing waits: the host time is the wall time
+        assert h["value"] == pytest.approx(w["value"], rel=1e-9)  # nothing waits: the host time is the wall time
     assert len({d["attempt_key"] for d in found.values()}) == 1  # one attempt: how a harness pairs its numbers
 
 
@@ -272,12 +272,12 @@ def test_a_case_whose_meters_do_not_report_a_quantity_is_skipped_as_not_applicab
 
 
 def test_a_read_that_fails_in_every_batch_is_an_error_of_that_quantity_only(tmp_path, tree):
-    found = measure(tmp_path, tree, ["wall-time", "cpu-time", "nfev"], "^bench_failing$")
+    found = measure(tmp_path, tree, ["wall-time", "host-time", "nfev"], "^bench_failing$")
     nfev = found[("bench_failing", "nfev")]
     assert (nfev["measurement"]["status"], nfev["measurement"]["reason"]) == ("error", "harness.error")
     assert "KeyError" in nfev["provenance"]["info"]["message"]
     assert found[("bench_failing", "wall-time")]["measurement"]["status"] == "success"
-    assert found[("bench_failing", "cpu-time")]["measurement"]["status"] == "success"
+    assert found[("bench_failing", "host-time")]["measurement"]["status"] == "success"
 
 
 def test_a_read_that_fails_in_some_batches_keeps_the_others_as_a_partial_result(tmp_path, tree):
@@ -390,7 +390,7 @@ def test_the_listing_refuses_what_would_fail_in_every_worker(tmp_path, tree):
 
 def test_asking_for_a_quantity_that_only_reads_does_not_change_the_protocol_of_the_wall_times(tmp_path, tree):
     alone = measure(tmp_path, tree, ["wall-time"], "^bench_result$", name="alone")
-    with_nfev = measure(tmp_path, tree, ["wall-time", "cpu-time", "nfev"], "^bench_result$", name="with")
+    with_nfev = measure(tmp_path, tree, ["wall-time", "host-time", "nfev"], "^bench_result$", name="with")
     protocols = [d["coordinates"]["protocol"] for d in (alone[("bench_result", "wall-time")], *with_nfev.values())]
     assert all(p == protocols[0] for p in protocols)  # one series, whatever else was asked
     assert "meters" not in protocols[0].get("pyperf", {})  # a number from the result changes no wall time
@@ -406,10 +406,10 @@ def test_a_meter_that_waits_is_in_the_protocol_without_its_version_and_not_in_th
 
 
 def test_the_meter_that_produced_a_quantity_is_in_that_results_provenance_with_its_version(tmp_path, tree):
-    found = measure(tmp_path, tree, ["wall-time", "cpu-time", "nfev"], "^bench_result$")
+    found = measure(tmp_path, tree, ["wall-time", "host-time", "nfev"], "^bench_result$")
     meter = found[("bench_result", "nfev")]["provenance"]["info"]["meter"]
     assert meter["class"] == "benchx:result-function" and meter["version"]
-    assert "meter" not in found[("bench_result", "cpu-time")]["provenance"]["info"]  # the loop's own reading
+    assert "meter" not in found[("bench_result", "host-time")]["provenance"]["info"]  # the loop's own reading
     assert "meter" not in found[("bench_result", "wall-time")]["provenance"]["info"]
 
 

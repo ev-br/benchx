@@ -196,8 +196,9 @@ the cases it is found in (pyperf and asv, e.g. `--exclude parquet`). A flag the 
 not take is refused. `-e` sets environment variables for the workers and lands in the
 workload's parameters. Precision resolves as flags, then `adapter.precision` in
 `benchx.conf.json` (`bx config init` writes a template), then the harness's defaults, and the
-resolved values are written into the order. One precision setting has no flag:
-`adapter.precision.gc` (below). `--quantity` takes a comma-separated list,
+resolved values are written into the order. Set `adapter.precision.gc` and
+`adapter.precision.meter_granularity` in the file (both are described below).
+`--quantity` takes a comma-separated list,
 and one run collects them all. The workers run the `python` first on `PATH`, which must have
 pyperf (benchx brings it, so any environment benchx is installed in has it).
 
@@ -232,26 +233,37 @@ outside the clock but not outside the run, and pyperf sizes its batches by the c
 of 160 ns with `peak-rss` (about 40 µs a call) took 60 s, the case timeout, where it took 13 s without
 the meter. Use it for functions that take much longer than the meters do.
 
-**More quantities than wall-time (pyperf, asv, pytest-benchmark).** `--quantity wall-time,cpu-time,nfev`
-(or `adapter.quantities`) collects more in the same run, one result per quantity, paired with the
-wall time by `ordinal` and `group`. `cpu-time` is the host clock from the first call to the end of
-the last, read before anything waits for a device: the wall time for a plain function, the time spent
-queueing for one that launches GPU work. Any other quantity comes from a *meter* that the benchmark
-declares in `meters`: on a pyperf function, on an asv method, class or module (a function of the
-parameters on a class must be a `staticmethod`), or in `@pytest.mark.benchx(meters=…)` on a test
+**More quantities than wall-time (pyperf, asv, pytest-benchmark).** Use
+`--quantity wall-time,host-time,nfev` or set `adapter.quantities` to collect several
+quantities in one run. Each gets a result with observations paired by `ordinal` and `group`.
+
+`host-time` measures elapsed time until the function returns, including any blocking
+inside the function. The loop reads it before the meters stop or wait. For a plain
+function it equals `wall-time`. Google Benchmark's `cpu-time` measures CPU consumption.
+
+For asynchronous work, the default batch average can include time waiting for room in
+the device queue. Set `adapter.precision.meter_granularity` to `"call"` with
+`benchx:cupy-gpu` to measure the same interval as CuPy's `cpu_times` on each call.
+For JAX, use `"call"` with `benchx:jax-wait` to wait on each return value. In a batch
+the meter waits only on the last result, which can leave earlier work on other devices pending.
+
+Other quantities come from *meters*. Declare `meters` on a pyperf function, on an asv
+method, class or module (a function of the parameters on a class must be a `staticmethod`),
+or in `@pytest.mark.benchx(meters=…)` on a test
 (the closest mark wins: a `parametrize` mark over the function's, the function's over its class's,
 that over its module's). `meters` is a list, a dict of functions of what the function returned
 (`{"nfev": lambda result: result.nfev}`), or a function of the parameters, in the order of the
 function's arguments, that returns one of those. `meters` is a name benchx reads: a value that is
 not a meter (a number, a class instead of an instance, a meter with `quantities` and no `read`, a bad
 unit or direction, two meters for one quantity, a name with a space or a comma or over 64 characters,
-or `load-average`, which the runner uses) is refused when the suite is listed, even if only wall time
-is asked, because a
-waiting meter that was ignored would leave the synchronization out of the wall time. A meter is an object with up to four methods the loop calls (`begin` and `stop`
-around the clock, `wait` inside it, `read` after it) and a `quantities` dict with each unit,
+or a reserved name such as `wall-time`, `host-time` or `load-average`) is refused when the suite is
+listed, even if only wall time is asked, because ignoring a waiter would omit synchronization.
+
+A meter is an object with up to four methods the loop calls (`begin` before the clock starts,
+`stop` and `wait` inside it, `read` after it) and a `quantities` dict with each unit,
 direction and how a batch adds up (`sum`, `max`, `last`). benchx ships `benchx:torch-gpu`,
-`benchx:cupy-gpu` (device time from events; the device is synchronized so wall time includes the
-work), `benchx:torch-wait`, `benchx:cupy-wait`, `benchx:jax-wait` (the synchronization alone),
+`benchx:cupy-gpu` (device time from events, with a wait on the device for torch or the current
+stream for CuPy), `benchx:torch-wait`, `benchx:cupy-wait`, `benchx:jax-wait` (the synchronization alone),
 `benchx:torch-peak-memory` and `benchx:peak-rss` (Linux; asking for `peak-rss` needs no declaration).
 A meter that measures something nobody asked for is not run, except one that waits, because wall
 time depends on it: the meters that wait are in `protocol.<adapter>.meters`, so a series of waited

@@ -1,20 +1,21 @@
 # Design: more quantities from the timing loop
 
-Branch `pytest-unified-timers`. Companion: `GPU_SYNC_IMPLEMENTATION_PLAN.md`. Checks:
-`gpu-sync-mwe/` (`NN_*.py`; its `README.md` says how to run them). **Not implemented in
-`src/`. Run on a GPU twice (§11); `gpu-sync-mwe/gpu/run_gpu.sh` repeats it.**
+The implementation on `gpu-sync-meters` builds on `pytest-unified-timers`. See
+`GPU_SYNC_IMPLEMENTATION_PLAN.md` §6 for its verification status. The prototype checks in
+`gpu-sync-mwe/` ran on a GPU twice (§11). The results below use the current quantity name
+`host-time` for the prototype's host clock.
 
 ## 1. Requirements
 
 1. `wall-time` means "until the work is done" on GPU and lazy backends (JAX).
-2. CPU time and GPU time are reported separately.
+2. Host elapsed time and GPU time are reported separately.
 3. No knowledge of one backend (torch, cupy, JAX, …) or sync mode (CUDA events,
    `jax.block_until_ready`, global synchronize).
 4. Users can plug in their own machinery.
 5. Almost no cost for a plain CPU function.
 6. The caller lists the quantities it wants besides `wall-time`. Others are not returned
    and, ideally, not computed.
-7. Any mix: wall time + memory with no sync; CPU time + GPU time; …
+7. Any mix, including wall time + memory with no sync, or host time + GPU time.
 8. A quantity can be anything the user defines, e.g. an optimizer's evaluations (`nfev`).
 9. Each quantity has a unit and a direction, declared once, in the benchmark.
 10. Simple. Undecided points are in §9.
@@ -161,7 +162,7 @@ Evidence, from the earlier survey (JAX CPU, function of about 3 ms; no GPU):
   is declared once, beside the benchmark (§6). A benchmark that syncs inside its function
   works unchanged with the default loop and no meter.
 - cupyx: host time and device time are two numbers of one sample, the device time from
-  events. `docs/design/harness-adapter.md` §6.3 already maps them to paired `cpu-time`
+  events. `docs/design/harness-adapter.md` §6.3 already maps them to paired `host-time`
   and `gpu-time`.
 - torch: a synchronize before the batch (earlier work not counted) and one before the
   clock stops: `begin` and `wait`.
@@ -173,7 +174,7 @@ Evidence, from the earlier survey (JAX CPU, function of about 3 ms; no GPU):
 **The loop measures two numbers itself.**
 - `wall-time`: a host stopwatch from before the first call until the work is done. pyperf
   stores and calibrates on it. Always measured; returned only if listed.
-- `cpu-time`: the same stopwatch read right after the last call returns, before anything
+- `host-time`: the same stopwatch read right after the last call returns, before anything
   stops or waits: the time the host spent issuing the calls. With no `stop` or `wait` to
   run it is the same reading as `wall-time` and is reported equal to it (§4.5).
 
@@ -184,7 +185,7 @@ four methods the loop calls at fixed points:
 begin   every meter, in list order                       (not timed)
 ------- the stopwatch starts ----------------------------------------------
 calls   func(), `loops` times
-------- cpu-time is read here (the loop's own number) ---------------------
+------- host-time is read here (the loop's own number) --------------------
 stop    every meter, in reverse list order               quick, never blocks
 wait    every meter, in reverse list order               blocks until done
 ------- the stopwatch stops: wall-time, what pyperf gets ------------------
@@ -275,7 +276,7 @@ def run(loops):
     for _ in range(loops - 1):
         func()
     value = func()                              # the last call's result
-    host_time = clock() - start                 # cpu-time, if asked for
+    host_time = clock() - start                 # host-time, if asked for
 
     for m, state in reversed(states):           # every stop first ...
         m.stop(state, value)
@@ -389,29 +390,27 @@ follow. `08` checks:
 | `[Events, Block]` (separate meters) | accepted |
 | `[Events, Wait]` | refused: the waiter's `begin` would start inside the bracket |
 
-### 4.5 `cpu-time`
+### 4.5 `host-time`
 
-The loop's own: the time from the first call to the end of the last, read before any
-`stop` or `wait`. Stored only when asked.
+The host stopwatch measures elapsed time from the start of the first call until the
+last call returns, before any meter's `stop` or `wait`. It includes time blocked inside
+the function. The adapter reports seconds per call only when asked.
 
-- **Nothing to stop or wait for:** `cpu-time` and `wall-time` are one reading, and
-  `cpu-time` is reported equal to `wall-time` (§9.8), so a suite mixing CPU-only and
-  device benchmarks has it for every case. `03`: with no meters and `cpu-time` asked,
-  `parts` is `{"cpu-time": wall}` (the metered loop with no meters runs, §5). Otherwise
+- **Nothing to stop or wait for:** `host-time` and `wall-time` are one reading, and
+  `host-time` is reported equal to `wall-time` (§9.8), so a suite mixing CPU-only and
+  device benchmarks has it for every case. `03`: with no meters and `host-time` asked,
+  `parts` is `{"host-time": wall}` (the metered loop with no meters runs, §5). Otherwise
   they differ by the time spent in the `stop` and `wait` methods: for a 2 ms CPU function
   with a `wait` that does nothing, 5 calls, 10.297 and 10.298 ms (1 µs apart); with a
   `stop` that takes 3 ms, 3.06 ms apart (`03`). For a device function still running when
   the call returns, by the device's remaining time.
-- **Against cupyx's `cpu_times`** ("delta of the host-side performance counter
-  (`time.perf_counter`) between each repeat step"): the same number with
-  `meter_granularity="call"` (`11`, one call per batch: 3.07 and 3.07 ms); with `"batch"`
-  it grows with `loops` on an asynchronous backend (§5).
-- **Not process CPU time**, which is what Google Benchmark's `cpu_time` and the schema's
-  Appendix A `cpu-time` mean. The schema says "distinct measurement semantics require
-  distinct names", so keeping `cpu-time` for the host clock is a known cost: the docs
-  must say it is the host clock before the wait, and a result's protocol names its
-  harness (`runner.py:531`) so the meanings do not mix in one series. Process CPU time is
-  a user meter with another name (§7.2).
+- **CuPy.** With `meter_granularity="call"` and a CuPy waiter, `host-time` measures
+  the same interval as `cupyx.profiler.benchmark`'s `cpu_times` (`11`, 3.07 ms for
+  both). With `"batch"` the per-call average can grow as the queue fills (§5).
+- **CPU consumption.** Google Benchmark's `cpu_time` maps to `cpu-time`. It measures
+  CPU use by the benchmark thread by default. The `process-cpu-time` meter in §7.2
+  measures CPU use across all threads. A sleeping function illustrates the distinction
+  because the host stopwatch keeps running while the thread sleeps.
 
 ### 4.6 Refusals and errors
 
@@ -420,7 +419,7 @@ Refused when the loop is built (`08`, `03`):
   `begn`): it would time launches only;
 - a class where an instance is meant (it would fail at the first batch, in the worker);
 - a `read` with no `quantities`; a quantity with no unit;
-- a quantity named `wall-time` or `cpu-time` (the loop's own, refused even when the host
+- a quantity named `wall-time` or `host-time` (the loop's own, refused even when the host
   time is not asked), or reported twice.
 
 Errors:
@@ -451,7 +450,7 @@ Errors:
 The loop of §4.1 comes in three paths, chosen once at build:
 - **No meters, `"batch"`:** the branch's loop (`01`: same `co_code`, exception table,
   constants, names, free variables; a call with no arguments hands the function itself to
-  the loop, not a partial). If `cpu-time` is asked, the metered loop runs with no meters
+  the loop, not a partial). If `host-time` is asked, the metered loop runs with no meters
   and reports it equal to `wall-time` (`03`).
 - **Meters, `"batch"`:** `begin`s, the calls, one clock read, `stop`s and `wait`s if any,
   `read`s. With neither `stop` nor `wait`, the wall time is that first read: a result or
@@ -471,28 +470,28 @@ One setting for all meters: `"batch"` (default) or `"call"`. To be documented in
 |---|---|---|
 | methods run | once per batch of `loops` calls | around every call |
 | `wall-time` | one wait per batch: its cost shrinks as `loops` grows | every call includes its own wait and reads |
-| `cpu-time` | time to issue the batch's calls ÷ `loops`; the queue is not drained between calls, so on an asynchronous backend it grows with `loops` | time to issue one call from an empty queue: cupyx's `cpu_times` |
+| `host-time` | time to issue the batch's calls ÷ `loops`; the queue is not drained between calls, so on an asynchronous backend it grows with `loops` | time to issue one call from an empty queue: cupyx's `cpu_times` |
 | `gpu-time` | events around the batch: includes gaps between kernels | events around each call, summed |
 | a peak (`peak-rss`, `gpu-peak-memory`) | the peak over the batch | the largest of the calls' peaks |
 | a number from the result | the last call's | the last call's |
 | cost | methods once per batch | methods and a clock read per call (§10) |
-| use it when | default; short functions | an asynchronous backend where the queue matters (JAX); several devices; `cpu-time` must not depend on `loops` |
+| use it when | default; short functions | an asynchronous backend where the queue matters (JAX); several devices; `host-time` must not depend on `loops` |
 
 Why JAX needs the choice (`06`; JAX CPU, jitted 1500×1500 matmul, ms per call, one run;
 the pattern held over four runs, values vary up to 10%):
 
 | `loops` | 1 | 10 | 50 | 200 |
 |---|---|---|---|---|
-| `"batch"`: cpu-time / wall | 0.054 / 3.29 | 0.016 / 2.95 | 1.09 / 2.99 | 2.46 / 2.92 |
-| `"call"`: cpu-time / wall | 0.056 / 2.87 | 0.056 / 2.90 | 0.055 / 2.92 | 0.055 / 2.92 |
+| `"batch"`: host-time / wall | 0.054 / 3.29 | 0.016 / 2.95 | 1.09 / 2.99 | 2.46 / 2.92 |
+| `"call"`: host-time / wall | 0.056 / 2.87 | 0.056 / 2.90 | 0.055 / 2.92 | 0.055 / 2.92 |
 
-In a batch the dispatch queue fills and later calls wait for room, so `cpu-time` grows
+In a batch the dispatch queue fills and later calls wait for room, so `host-time` grows
 from 2% to 84% of `wall` with `loops`; per call it is 0.055 ms at every `loops`. For a 3
 ms function the wait in every call did not show in `wall` (2.8 to 3.3 ms per call in both
 modes, one outlier at 4.6 ms); for a few µs it is untested.
 
 On a GPU (2× RTX 2060, `g03`: a 320 µs kernel; launching one takes 12 µs with torch and
-18 µs with cupy), `cpu-time` per call in µs, with `cpu-time`/`wall` in brackets once the
+18 µs with cupy), `host-time` per call in µs, with `host-time`/`wall` in brackets once the
 queue is full:
 
 | `loops` | 1 | 10 | 100 | 1000 | 3000 |
@@ -503,11 +502,11 @@ queue is full:
 | cupy, per call | 23.3 | 32.4 | 20.9 | 19.5 | |
 
 Once the launch queue is full the host launches at the GPU's pace. The torch figures at
-1000 and 3000 imply a queue of about 530 launches (derived from `cpu-time`, not measured
+1000 and 3000 imply a queue of about 530 launches (derived from `host-time`, not measured
 directly). Per call is not free: with cupy `wall-time` per call was 1.40 to 1.63 ms at
 `loops` 10 to 1000 for this kernel (0.31 to 0.42 ms in a batch), see §11.
 
-JAX on the GPU (`g05`, a jitted 1794×1794 matmul of 2.8 ms), `cpu-time`/`wall` in ms per
+JAX on the GPU (`g05`, a jitted 1794×1794 matmul of 2.8 ms), `host-time`/`wall` in ms per
 call: in a batch 0.105/2.20, 0.076/2.13, 0.756/2.11 and 2.90/3.46 at `loops` 1, 10, 50,
 200; per call 0.1 ms (one outlier at 4.1 ms of `wall`).
 
@@ -517,8 +516,8 @@ survey, §2.4: 86 of 200).
 
 So the caveats hold on a GPU. In `"batch"` the JAX meter blocks on the last result only:
 that waits for all earlier calls on one device, not across two; JAX does not document it.
-The docs tell a JAX user to set `"call"` for `cpu-time` or several devices. torch and
-cupy meters have the same caveat for `cpu-time` in `"batch"`: it depends on `loops` once
+The docs tell a JAX user to set `"call"` for `host-time` or several devices. torch and
+cupy meters have the same caveat for `host-time` in `"batch"`: it depends on `loops` once
 the queue is full.
 
 Exceptions: an asv benchmark with a `setup` method (default `setup_scope="call"`) already
@@ -566,8 +565,8 @@ Three ways to define a quantity, least code first:
      `benchx:fake-events`, is not built when its quantity is not asked).
    - A meter whose device is absent (`make()` gives `None`) builds to nothing and its
      quantity has no provider.
-   - `05` checks that the torch, cupy and JAX names used exist. The meters are not in
-     `src/`; scripts that ran on a GPU are in `gpu-sync-mwe/gpu` (§11).
+   - `05` checks that the torch, cupy and JAX names used exist. The scripts that ran
+     on a GPU are in `gpu-sync-mwe/gpu` (§11).
    - There is no name for events alone: without a wait `wall-time` would be launches only
      (§4.4).
 
@@ -591,7 +590,7 @@ design allows (§9.2, §7.11).
 | function benchmark (pyperf adapter) | `bench_x.meters = [...]`, or a function of the case's arguments returning the list | `adapter.quantities` in the config, or `--quantity` |
 | asv class | `meters` on the method, class or module, like `timer`; a value or a function of the parameters | same |
 | pytest test | `@pytest.mark.benchx(meters=[...])` (a list, or a function of the parameters), per parametrization with `pytest.param(..., marks=...)` | same |
-| code calling the loop | `timed_loop(func, args, meters=select(...), host="cpu-time", per_call=…)` | its own `want` |
+| code calling the loop | `timed_loop(func, args, meters=select(...), host="host-time", per_call=…)` | its own `want` |
 
 Helpers returning the usual list for a library, and meters from other packages, are not
 in this design (§9.1).
@@ -601,7 +600,7 @@ in this design (§9.1).
 | you want | the benchmark declares | `adapter.quantities` | what runs |
 |---|---|---|---|
 | wall time + memory, no sync | nothing | `["wall-time", "peak-rss"]` | `peak-rss` meter; no waiter, nothing added inside the stopwatch (`07`) |
-| CPU time + GPU time | `.meters = ["benchx:torch-gpu"]` | `["cpu-time", "gpu-time"]` | the GPU meter, and the loop's host time |
+| host time + GPU time | `.meters = ["benchx:torch-gpu"]` | `["host-time", "gpu-time"]` | the GPU meter, and the loop's host time |
 | wall time + evaluations | `.meters = [{"nfev": …}]` | `["wall-time", "nfev"]` | one result meter, no waiter |
 | wall time, correct on a GPU | `.meters = ["benchx:torch-gpu"]`, or `["benchx:torch-wait"]` for no events | `["wall-time"]` | `torch-gpu` still records events (`gpu-time` computed, not returned); `torch-wait` does not |
 | everything | all of the above | all the names | each meter once |
@@ -610,9 +609,8 @@ in this design (§9.1).
 
 "Fake device" numbers come from `gpu-sync-mwe/fakedev.py`: a thread that runs queued
 sleeps as kernels and stamps events when it reaches them. It stands in for the mechanics,
-not for a GPU. The torch, cupy and JAX meters of this section ran on a GPU as scripts
-(`gpu-sync-mwe/gpu`, §11); the code shown is a sketch of them, not the script text, and
-none of it is in `src/`.
+not for a GPU. The sketches below describe the prototype scripts that ran on a GPU
+(`gpu-sync-mwe/gpu`, §11). The shipped meters are in `src/benchx/adapters/benchx_meters.py`.
 
 ### 7.1 A pure CPU numpy job: no meter
 
@@ -637,7 +635,7 @@ last result in `run.last`, and binds the arguments once.
 
 ### 7.2 Process CPU time, for a CPU function
 
-A CPU function needs no meter for `wall-time` or `cpu-time`: the loop gives both. This
+A CPU function needs no meter for `wall-time` or `host-time`: the loop gives both. This
 meter adds a different quantity, the CPU seconds the process used
 (`time.process_time()`). It is below `wall-time` when the function sleeps or waits, and
 above it when the function uses several threads. It is also the smallest useful meter:
@@ -661,8 +659,7 @@ bench_sort.meters = [ProcessCpuTime()]
 5 calls: a function sleeping 20 ms per call gives `wall-time` 100.3 ms and
 `process-cpu-time` 0.1 ms; sorting 2 million numbers gives about 103 to 109 ms for both
 (several runs); a multithreaded 2000×2000 matmul on this 64-core machine gives
-`wall-time` 80 to 90 ms and `process-cpu-time` 5.1 to 5.7 s (3 calls, two runs). The name
-is `process-cpu-time` because `cpu-time` is the loop's (§4.5).
+`wall-time` 80 to 90 ms and `process-cpu-time` 5.1 to 5.7 s (3 calls, two runs).
 
 ### 7.3 Peak memory: nothing declared
 
@@ -717,7 +714,7 @@ value-blocking batch (no `begin`) returned 70.8 to 72.2 ms, a batch with the wai
 `begin` 20.6 to 21.9 ms (`03`, ranges). A JAX benchmark must block its inputs in `setup`;
 the JAX meter is the same with `jax.block_until_ready(value)` as `wait`
 (`benchx:jax-wait`). A GPU function with no such meter is timed as launches only, for
-`wall-time` and `cpu-time` alike (§9.9).
+`wall-time` and `host-time` alike (§9.9).
 
 ### 7.6 A function that uses both CPU and GPU
 
@@ -725,7 +722,7 @@ the JAX meter is the same with `jax.block_until_ready(value)` as `wait`
 also records events). The CPU part runs inside the stopwatch anyway; `wait` extends it
 over the GPU part.
 
-CPU and GPU time separately: `cpu-time` needs no meter. `gpu-time` needs a marker in the
+For separate host and GPU measurements, `host-time` needs no meter. `gpu-time` needs a marker in the
 GPU's queue before the batch and another after it. One meter does that and the waiting (a
 sketch of the class in `gpu/gpu_common.py`, which ran on a GPU, §11):
 
@@ -767,12 +764,12 @@ Fake device (`11`: cupyx's recipe, copied from `_time.py:199-226`, and ours, one
 a time; medians of 20 calls, four runs, ranges), a function with 3 ms of host work and a
 2 ms kernel:
 
-| function | cupyx `cpu_time` | cupyx `gpu_time` | ours `cpu-time` | ours `gpu-time` | ours `wall-time` |
+| function | cupyx `cpu_time` | cupyx `gpu_time` | ours `host-time` | ours `gpu-time` | ours `wall-time` |
 |---|---|---|---|---|---|
 | host work, then kernel | 3.07 ms | 5.13 to 5.19 ms | 3.07 ms | 5.13 to 5.19 ms | 5.16 to 5.23 ms |
 | kernel, then host work while it runs | 3.06 ms | 3.07 to 3.10 ms | 3.06 to 3.07 ms | 3.07 to 3.10 ms | 3.09 to 3.14 ms |
 
-- Our `cpu-time` and `gpu-time` equal cupyx's: no synchronization cupyx has is missing.
+- Our `host-time` and `gpu-time` equal cupyx's: no synchronization cupyx has is missing.
   Our `wall-time` is 0.03 to 0.04 ms above `gpu-time` (event record and wake-up; the
   check's pass threshold is 0.3 ms).
 - **Neither number is "time spent computing on the GPU".** `gpu-time` spans the two
@@ -797,10 +794,10 @@ bench_matmul.meters = ["benchx:jax-wait"]
 `benchx:jax-wait` raises when the function returns `None`: with no value it would block
 on nothing and time dispatch only (0.007 ms against 2.8 ms, §2.4). A function that blocks
 internally also returns `None`, so a user's own meter may choose otherwise. JAX has no
-device clock: only `cpu-time` and `wall-time`. For `cpu-time`, or calls over several
+device clock: only `host-time` and `wall-time`. For `host-time`, or calls over several
 devices, set `meter_granularity = "call"` (§5, `06`).
 
-### 7.8 A minimizer: `nfev`, CPU time and GPU time
+### 7.8 A minimizer: `nfev`, host time and GPU time
 
 An optimizer whose objective runs on the GPU. The benchmark returns the result object,
 which has `nfev`:
@@ -822,7 +819,7 @@ bench_minimize.meters = [
     "benchx:torch-gpu",
     {"nfev": lambda res: res.nfev},
 ]
-# config: adapter.quantities = ["wall-time", "cpu-time", "gpu-time", "nfev"]
+# config: adapter.quantities = ["wall-time", "host-time", "gpu-time", "nfev"]
 ```
 
 (This code has not run as written. `g06` ran the same shape on a GPU, with scipy's
@@ -833,16 +830,16 @@ The same shape on the fake device, `13`: two minimizers on one objective (2 ms k
 evaluation), declared with `benchx:fake-gpu`. Four runs gave host-driven `wall-time` 12.6
 to 13.0 ms and device-side 20.9 to 21.3 ms. One run:
 
-| minimizer | wall-time | cpu-time | gpu-time | nfev |
+| minimizer | wall-time | host-time | gpu-time | nfev |
 |---|---|---|---|---|
 | host-driven: needs each objective value on the host, so it blocks on every evaluation itself; 1 ms host work per iteration | 12.63 ms | 12.59 ms | 12.60 ms | 4 |
 | device-side: queues 10 evaluations, reads nothing back; 0.2 ms host work each | 20.93 ms | 2.61 ms | 20.90 ms | 10 |
 
 - A host-driven optimizer (what scipy does with a GPU objective) blocks inside the
-  function, so the final wait has nothing left: `cpu-time` and `gpu-time` are almost all
+  function, so the final wait has nothing left: `host-time` and `gpu-time` are almost all
   of `wall-time` (the markers bracket the call, including the GPU's idle time while the
   host works).
-- A loop that stays on the device returns once the work is queued: `cpu-time` is the
+- A loop that stays on the device returns once the work is queued: `host-time` is the
   host's 2.6 ms; `wall-time` and `gpu-time` are the 21 ms of device work.
 - `nfev` is the last call's number: 3 calls in a batch still give 4, not 12 (`13`). With
   `["wall-time", "nfev"]` `torch-gpu` still runs (it waits) and the `nfev` function is
@@ -975,8 +972,8 @@ Not covered: which GPU was used (§9.5).
 | | decision |
 |---|---|
 | request | `adapter.quantities` (exists; default `["wall-time"]`); `wall-time` always measured, returned only if listed |
-| `cpu-time` | the name stays (§4.5): cupyx's `cpu_times` under `meter_granularity="call"`; in a batch the host time of `loops` calls back to back |
-| `cpu-time`, nothing to `stop` or `wait` for | reported equal to `wall-time` whenever asked: same reading, no extra clock read (§4.5, §9.8) |
+| `host-time` | elapsed host time through return (§4.5). With per-call synchronization this matches cupyx's `cpu_times`. In a batch it averages `loops` calls back to back. |
+| `host-time`, nothing to `stop` or `wait` for | reported equal to `wall-time` whenever asked: same reading, no extra clock read (§4.5, §9.8) |
 | memory | `peak-rss` in the timing pass, absolute, interpreter included (about 13 MB for a no-op, `07`); a `tracemalloc` meter as an example (§7.9) |
 | a number from the result | the last call's only |
 | per call or per batch | one setting for all meters, `adapter.precision.meter_granularity`, documented (§5) |
@@ -1048,7 +1045,7 @@ Not covered: which GPU was used (§9.5).
 
   What the first version keeps so that this fits is in plan §3.11.
 - **9.3** `loops` comes from the time to completion, as with pyperf today. Appendix B
-  also describes `target: max(cpu-time, gpu-time)`; not needed here. With only non-time
+  also describes `target: max(host-time, gpu-time)`; not needed here. With only non-time
   quantities listed, calibration still runs on `wall`.
 - **9.4** A project-wide default for meters (`adapter.meters` in the config, a work-order
   field) changes two schemas; not here. The `accel.sync` environment check
@@ -1079,13 +1076,13 @@ Not covered: which GPU was used (§9.5).
   in provenance. Alternatives: every producing meter in the protocol (makes `wall-time`'s
   protocol depend on the request and fails the `sides-agree` check), or a per-quantity
   protocol (a runner change). Provisionally the note suffices.
-- **9.8 (decided: reported equal to `wall-time`)** `cpu-time` with nothing to `stop` or
+- **9.8 (decided: reported equal to `wall-time`)** `host-time` with nothing to `stop` or
   `wait` for is the same reading as `wall-time` (§4.5). Reported whenever asked: no extra
   clock read, one rule ("asked, so returned"), and a suite mixing CPU-only and device
   benchmarks has it for every case, so numpy and torch compare. Not chosen: producing
   nothing, so a request is `skipped` with `harness.not-applicable`.
 - **9.9 A GPU function declared with no waiting meter.** The loop cannot tell a function
-  uses a GPU. With no waiter, `wall-time` and `cpu-time` are both the launch cost: fake
+  uses a GPU. With no waiter, `wall-time` and `host-time` are both the launch cost: fake
   device, 10 launches of 2 ms (20 ms of work), 0.03 ms for both without a waiter,
   `wall-time` 20.69 ms with one. Two equal tiny numbers look like a cheap CPU function;
   nothing warns. It predates 9.8 and is `XPBenchmark`'s weak spot too (§2.1). Already
@@ -1099,7 +1096,7 @@ Not covered: which GPU was used (§9.5).
 
 | cost | what | where |
 |---|---|---|
-| plain CPU function, no meters, `cpu-time` not asked | none: the branch's loop, code-identical | `01` |
+| plain CPU function, no meters, `host-time` not asked | none: the branch's loop, code-identical | `01` |
 | a meter that only reads | about +20 to +30 ns per batch at `loops=1` | below, `02` |
 | a meter that waits | about +120 to +160 ns per batch at `loops=1` | below, `02` |
 | `peak-rss` | reset 16 µs before the stopwatch, read 28 µs after it; nothing inside | `07` |
@@ -1145,7 +1142,7 @@ JAX 0.12.1, torch 2.15.0+cpu):
 Ran on a GPU (two runs of `gpu-sync-mwe/gpu/run_gpu.sh`, the second after the scripts
 were fixed: 2× RTX 2060 shared with other processes; torch 2.7.1, cupy 14.1.1, JAX
 0.10.2, pyperf 2.10.0, Python 3.12.0; the second run: 106 OK, 2 FAIL, 1 SKIP):
-- **The meters** (`g01`): the torch and cupy meters run through the loop. `cpu-time` is
+- **The meters** (`g01`): the torch and cupy meters run through the loop. `host-time` is
   the launch time (0.16 ms torch, 0.21 ms cupy, for 10 calls of 3.1 ms). With no meter
   `run` returns the launch time only (0.15 and 0.21 ms against 31 ms); with a waiter, the
   time to completion (31.1 and 31.0 ms). `wall-time − gpu-time` was 3.3 to 9.9 µs (torch)
@@ -1154,13 +1151,13 @@ were fixed: 2× RTX 2060 shared with other processes; torch 2.7.1, cupy 14.1.1, 
   (torch) and 31.0 ms (cupy); a wait with no `begin` returned 83.7 and 83.2 ms.
 - **`stop` before `wait`:** a waiter that takes 3 ms more once the device is idle leaves
   `gpu-time − wall-time` at −3.06 ms in both list orders, on torch and on cupy.
-- **Against the others** (`g02`): our `cpu-time` and `gpu-time` equal the cupyx recipe's
+- **Against the others** (`g02`): our `host-time` and `gpu-time` equal the cupyx recipe's
   and, on cupy, the real `cupyx.profiler.benchmark`'s within 0.12 ms (`gpu-time` 4.90
   against 4.77 ms); our `wall-time` per call equals torch `Timer`'s mean (3.11 against
   3.11 ms and 3.02 against 3.02 ms).
 - **Launch queue, JAX:** §5.
 - **The minimizer** (`g06`, scipy L-BFGS-B with a torch objective on a least-squares
-  problem, not the code of §7.8): host-driven `wall-time` 36.9 ms, `cpu-time` 36.9 ms,
+  problem, not the code of §7.8): host-driven `wall-time` 36.9 ms, `host-time` 36.9 ms,
   `gpu-time` 36.9 ms, `nfev` 29; device-side, 200 steps: 206.2, 31.0, 206.2 ms,
   `nfev` 200.
 - **pyperf** (`g07`), **peak memory** (`g08`) and the names (`05`: torch 2.7.1, cupy
@@ -1204,10 +1201,9 @@ What the runs did not settle:
 Not verified:
 - **A GPU is shared and noisy.** Both GPU runs used 2× RTX 2060 that other processes also
   held (3.8 GB each), so the timings carry that.
-- The meters are not in `src/`. The torch and cupy `gpu` and `wait` meters and the JAX
-  waiter exist as scripts (`gpu-sync-mwe/gpu/gpu_common.py`, `g05`);
-  `benchx:torch-peak-memory` ran in `g08`. The example in §7.8 ran with scipy and a torch
-  objective in `g06`.
+- The GPU checks covered the prototype scripts (`gpu-sync-mwe/gpu/gpu_common.py`, `g05`),
+  including the torch peak memory meter in `g08` and the minimizer in `g06`. The meters
+  in `src/` still need a run on a GPU.
 - `05` only checks that the names exist: torch 2.15.0+cpu and 2.7.1, cupy 14.1.1 (on the
   GPU machine; it prints SKIP in the scratch environment) and JAX 0.12.1 and 0.10.2,
   including `torch.cuda.reset_peak_memory_stats` and `max_memory_allocated`. It exits 2,

@@ -315,9 +315,11 @@ applied on top, to the launched process alone (`benchmark-environments.md`
 The runner refuses, before running anything, an order it cannot apply
 exactly, rather than dropping what it does not understand: another adapter or
 target kind, more than one suite, `include` or `exclude`, a `benchmark`
-object, `workload_parameters` (Google Benchmark takes none), a quantity other
-than `wall-time` or `cpu-time`, or a precision key the adapter has no flag
-for. It also refuses each field whose feature is deferred: `environment_policy`
+object, `workload_parameters` (Google Benchmark takes none), an unsupported
+quantity, or a precision key the adapter cannot apply. Google Benchmark reports
+`wall-time` and `cpu-time`. The pyperf, asv and pytest-benchmark adapters report
+`wall-time`, `host-time` and quantities from meters ([harness-adapter.md §6.3](harness-adapter.md#63-cupyx-profiler)).
+The runner also refuses each field whose feature is deferred: `environment_policy`
 (enforcing launch settings, verifying requested hardware), a declared `build`,
 `components`, and `schedule`. A refusal names the field and says it is
 deferred. `timeouts.order_s` limits each step that runs the user's code before any case

@@ -99,26 +99,26 @@ def measure(root, filter_, quantities, key="m", extra=()):
 
 
 def test_a_declaration_on_the_method_or_on_the_class_gives_the_quantity_beside_the_wall_time(suite):
-    found = measure(suite, "Counts|OnTheClass", ["wall-time", "cpu-time", "nfev"])
+    found = measure(suite, "Counts|OnTheClass", ["wall-time", "host-time", "nfev"])
     for case, expected in (("bm.Counts.time_search", 7), ("bm.OnTheClass.time_search", 3)):
         by_quantity = {q: d for (c, _, q), d in found.items() if c == case}
-        assert set(by_quantity) == {"wall-time", "cpu-time", "nfev"}
+        assert set(by_quantity) == {"wall-time", "host-time", "nfev"}
         assert {d["measurement"]["status"] for d in by_quantity.values()} == {"success"}
         assert {o["value"] for o in by_quantity["nfev"]["measurement"]["observations"]} == {expected}
         assert by_quantity["nfev"]["measurement"]["quantity"]["unit"] == "1"
         wall = [o["value"] for o in by_quantity["wall-time"]["measurement"]["observations"]]
-        cpu = [o["value"] for o in by_quantity["cpu-time"]["measurement"]["observations"]]
-        assert cpu == pytest.approx(wall, rel=1e-9)  # nothing waits: the host time is the wall time
+        host = [o["value"] for o in by_quantity["host-time"]["measurement"]["observations"]]
+        assert host == pytest.approx(wall, rel=1e-9)  # nothing waits: the host time is the wall time
 
 
 def test_a_setup_before_every_call_makes_every_call_a_batch_of_one_and_the_last_number_is_the_last_calls(suite):
-    found = measure(suite, "WithSetup", ["wall-time", "cpu-time", "nfev"])
+    found = measure(suite, "WithSetup", ["wall-time", "host-time", "nfev"])
     nfev = found[("bm.WithSetup.time_search", "{}", "nfev")]["measurement"]
     assert nfev["status"] == "success"
     assert {o["value"] for o in nfev["observations"]} == {1}  # setup reset the count before each call: one call each
-    cpu = found[("bm.WithSetup.time_search", "{}", "cpu-time")]["measurement"]
+    host = found[("bm.WithSetup.time_search", "{}", "host-time")]["measurement"]
     wall = found[("bm.WithSetup.time_search", "{}", "wall-time")]["measurement"]
-    assert [o["value"] for o in cpu["observations"]] == pytest.approx(
+    assert [o["value"] for o in host["observations"]] == pytest.approx(
         [o["value"] for o in wall["observations"]], rel=1e-9
     )
 

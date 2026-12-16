@@ -27,11 +27,11 @@ functions of what the function returned:
 bench_search.meters = {"nfev": lambda result: result.nfev}
 ```
 
-The function is read after the clock has stopped, so it costs the timing nothing. Ask for it, and for
-`cpu-time`, which every benchmark has:
+The meter reads the result after the clock stops. Ask for `nfev` and the loop's `host-time`
+alongside `wall-time`.
 
 ```sh
-$ bx bench bench_meters.py bench_search --quantity wall-time,cpu-time,nfev
+$ bx bench bench_meters.py bench_search --quantity wall-time,host-time,nfev
 ```
 
 ```text
@@ -40,13 +40,13 @@ precision: 2 processes x 2 values
 case          quantity   median    mean ± sd            min .. max            n  status
 ------------  ---------  --------  -------------------  --------------------  -  -------
 bench_search  wall-time  64.61 us  64.66 us ± 237.9 ns  64.45 us .. 64.99 us  4  success
-bench_search  cpu-time   64.61 us  64.66 us ± 237.9 ns  64.45 us .. 64.99 us  4  success
+bench_search  host-time  64.61 us  64.66 us ± 237.9 ns  64.45 us .. 64.99 us  4  success
 bench_search  nfev       50        50 ± 0               50 .. 50              4  success
 ```
 
-One row per quantity, each in its own unit. `cpu-time` is the time from the first call to the end of the
-last, read on the host before anything waits for a device. For a plain function it is the wall time;
-for a function that queues work on a GPU it is how long the host spent queueing it.
+Each row shows one quantity in its own unit. `host-time` measures elapsed time per call through
+the function's return. Here it equals `wall-time`. When a meter waits for GPU work after the
+function returns, only `wall-time` includes that wait.
 
 ## 2. A meter of your own: CPU seconds of the process
 
@@ -86,7 +86,8 @@ bench_sort   wall-time         839.2 us  838.9 us ± 17.88 us  818.2 us .. 858.9
 bench_sort   process-cpu-time  839.5 us  839.1 us ± 17.87 us  818.4 us .. 859.1 us  4  success
 ```
 
-It is called `process-cpu-time` because `cpu-time` is the host clock above.
+`process-cpu-time` counts CPU seconds across all threads. The `host-time` clock keeps
+running even while the process sleeps.
 
 ## 3. Python allocations, with `tracemalloc`
 
@@ -133,6 +134,7 @@ for line in shown.splitlines():
     found.setdefault((name, quantity), [o["value"] if isinstance(o, dict) else o for o in observations])
 
 assert set(found[("bench_search", "nfev")]) == {50}  # what the function returned, not divided by anything
+assert found[("bench_search", "host-time")] == found[("bench_search", "wall-time")]
 assert max(found[("bench_sleep", "process-cpu-time")]) < 0.1 * min(found[("bench_sleep", "wall-time")])
 assert min(found[("bench_allocate", "traced-peak")]) >= 1_000_000  # the bytearray it allocates
 print({key: round(sum(v) / len(v), 6) for key, v in sorted(found.items())})

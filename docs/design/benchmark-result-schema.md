@@ -12,7 +12,7 @@ This document defines the minimum model needed to ingest, compare, and migrate c
 
 > A **measurement result** records the evidence from one measurement attempt for one quantity and one workload variant, together with its conditions and provenance. It holds individual repeated measurements as observations when the producer provides them; an aggregate-only result is valid.
 
-One attempt may report several quantities. CPU time, GPU time, peak memory, and a correctness metric are separate scalar results with separate units, joined by a shared `attempt_key`. A retry is a new attempt with a new key.
+One attempt may report several quantities. Host time, GPU time, peak memory, and a correctness metric are separate scalar results with separate units, joined by a shared `attempt_key`. A retry is a new attempt with a new key.
 
 > **Reported coordinates** are the facts a producer reports about what was measured and under which conditions: project, designated source, benchmark identity, workload variant, subject, protocol, environment, and optional resource selection. They exclude the designated source revision, which is the history axis, the quantity, which names the measurement, and all provenance such as attempt/run keys and timestamps.
 
@@ -215,7 +215,7 @@ series_fingerprint     = SHA-256("benchmark-series-v6\0" + comparison_fingerprin
 
 ### 4.4 Quantity vocabulary
 
-Quantities are an **open vocabulary**: wall time is not privileged, and the schema never enumerates what may be measured. CPU, GPU, and wall time; three distinct memory semantics; hardware counters; throughput; energy; binary size; quality scores are all ordinary quantities. Appendix A gives non-normative examples.
+Quantities are an **open vocabulary**: wall time is not privileged, and the schema never enumerates what may be measured. Host, CPU, GPU, and wall time; three distinct memory semantics; hardware counters; throughput; energy; binary size; quality scores are all ordinary quantities. Appendix A gives non-normative examples.
 
 A quantity declaration carries:
 
@@ -232,7 +232,7 @@ Percentiles are estimators, not quantities: tracked p99 latency is quantity `lat
 
 An estimator declaration has a name, method version, optional parameters that can alter the value such as percentile interpolation, and an input level of `observations` or `estimates`. Project configuration lists the estimators it materializes, separately from the identity policy: the estimator enters `series_fingerprint` on its own (§4.3), so the list is not part of what makes two results the same measurement. For every result with sufficient observations, the server writes a derived point per server-computable configured estimator; a result with only producer estimates joins only the series of the estimators it reported. Adding an estimator later creates points for results with observations, never rewrites a stored result, and leaves the policy and every existing series unchanged.
 
-A **compound estimator** additionally declares semantic input roles and quantities, which enter `estimator_fingerprint`. A separate `provenance.references` list maps roles to stable `(producer, ingest_key)` input references, which do not enter identity. Inputs may be any results in the same `run_key`: siblings of one attempt, as for a CPU/GPU critical-time; or results of different attempts, as for a Narwhals-over-pandas overhead ratio across two role variants or an anchor measurement in a cross-machine study. Explicit references remove ambiguity when a run holds several candidates. Paired observations carry matching group/ordinal or pair keys.
+A **compound estimator** additionally declares semantic input roles and quantities, which enter `estimator_fingerprint`. A separate `provenance.references` list maps roles to stable `(producer, ingest_key)` input references, which do not enter identity. Inputs may be any results in the same `run_key`: siblings of one attempt, as for the maximum of host and GPU time; or results of different attempts, as for a Narwhals-over-pandas overhead ratio across two role variants or an anchor measurement in a cross-machine study. Explicit references remove ambiguity when a run holds several candidates. Paired observations carry matching group/ordinal or pair keys.
 
 ```json
 {
@@ -240,10 +240,10 @@ A **compound estimator** additionally declares semantic input roles and quantiti
     "name": "max",
     "method_version": "benchx/max/v1",
     "input_level": "estimates",
-    "inputs": [{"role": "cpu", "quantity": "cpu-time"}, {"role": "gpu", "quantity": "gpu-time"}]
+    "inputs": [{"role": "host", "quantity": "host-time"}, {"role": "gpu", "quantity": "gpu-time"}]
   },
   "references": [
-    {"role": "cpu", "result": {"producer": "example.org/adapter", "ingest_key": "ci-1234:parquet-read/snappy:cpu-time"}},
+    {"role": "host", "result": {"producer": "example.org/adapter", "ingest_key": "ci-1234:parquet-read/snappy:host-time"}},
     {"role": "gpu", "result": {"producer": "example.org/adapter", "ingest_key": "ci-1234:parquet-read/snappy:gpu-time"}}
   ]
 }
@@ -252,9 +252,9 @@ A **compound estimator** additionally declares semantic input roles and quantiti
 **How a compound result is created.** A compound is an ordinary result for its own quantity, produced by a short pipeline that runs after its inputs exist and reads only stored, immutable results:
 
 1. **Resolve inputs by role** within one `run_key`, and record each as a `(producer, ingest_key)` reference in `provenance.references`.
-2. **Check compatibility.** Inputs must share what the compound's series will claim: subject revision and tree, pinned components, environment, protocol apart from quantity-specific instrumentation such as `protocol.timer`, `protocol.synchronization`, and `protocol.probe`, and, across attempts, `round`. Instrumentation may differ per input, as it does between CPU and GPU time; it stays on the referenced inputs, and the compound's own protocol carries only the shared keys. Attempt integrity (§5.3) guarantees this for same-attempt inputs; the consuming profile (§5.5) does for cross-attempt ones.
+2. **Check compatibility.** Inputs must share what the compound's series will claim: subject revision and tree, pinned components, environment, protocol apart from quantity-specific instrumentation such as `protocol.timer`, `protocol.synchronization`, and `protocol.probe`, and, across attempts, `round`. Instrumentation may differ per input, as it does between host and GPU time; it stays on the referenced inputs, and the compound's own protocol carries only the shared keys. Attempt integrity (§5.3) guarantees this for same-attempt inputs; the consuming profile (§5.5) does for cross-attempt ones.
 3. **Pair observations** by ordinal or pair key. Pairing needs equal counts, which is why the profiles require interleaved rounds and equal repetitions.
-4. **Apply the derivation rule per pair**, such as `max` of CPU and GPU time or the ratio of narwhals to native time. The results are the compound's observation batch, kept as structured observations with their ordinals, and the rule is declared next to them in `measurement.derivation` as an estimator at `input_level: observations`.
+4. **Apply the derivation rule per pair**, such as `max` of host and GPU time or the ratio of narwhals to native time. The results are the compound's observation batch, kept as structured observations with their ordinals, and the rule is declared next to them in `measurement.derivation` as an estimator at `input_level: observations`.
 5. **Apply an ordinary estimator** to that batch, `median` say, as the producer estimate. The project may materialize other estimators from the same batch later.
 6. **Assemble coordinates**: those the inputs share, minus those they differ in such as `parameters.role`; the compound's own quantity goes in its measurement. A same-attempt compound keeps the input `attempt_key`; a cross-attempt one gets a new attempt key in the same run.
 7. **Ingest** as a normal result. The inputs are untouched.
@@ -263,7 +263,7 @@ Because the inputs keep their batches, the pipeline runs identically at measurem
 
 A compound over paired inputs must carry the pairwise batch. `input_level: estimates` is permitted only when the inputs have no observations or do not pair, and it yields an estimate without a batch. A statistic that is not a per-pair rule, such as a ratio of two minimums, is not a compound batch at all; it is a comparison-time statistic over the two input series, or a separate estimate-level compound with its own series. `examples/narwhals-overhead-ratio.json` shows the tracked form.
 
-The indexed contract remains scalar: `median([cpu_times, gpu_times])` emits one `cpu-time` and one `gpu-time` result rather than a tuple. Vectors, covariance, and other multidimensional evidence remain artifacts (§7).
+The indexed contract remains scalar. CuPy's `cpu_times` and `gpu_times` yield separate `host-time` and `gpu-time` results, each with its own median. Vectors, covariance, and other multidimensional evidence remain artifacts (§7).
 
 ## 5. Result contract
 
@@ -605,7 +605,9 @@ Illustrations of the open vocabulary (§4.4), with canonical UCUM units. None of
 | Name | Unit | Meaning | Notes |
 |---|---|---|---|
 | `wall-time` | `s` | elapsed real time | universal |
-| `cpu-time` | `s` | process CPU time | Google Benchmark default; hyperfine user/sys |
+| `host-time` | `s` | elapsed host time through function return, before any harness wait | CuPy `cpu_times`, benchx's pyperf family |
+| `cpu-time` | `s` | CPU time consumed | Google Benchmark `cpu_time` measures the benchmark thread by default. `MeasureProcessCPUTime()` includes all threads. |
+| `process-cpu-time` | `s` | CPU time consumed by the entire process | Python `time.process_time()` in the meters example |
 | `gpu-time` | `s` | device-side time, synchronized | cupyx, torch benchmarks |
 | `latency` | `s` | per-request time; percentiles via estimators | vLLM, MLPerf server scenarios |
 | `time-to-first-token` | `s` | streaming first-response time | LLM inference |
@@ -643,7 +645,7 @@ Protocol, `environment.system`, and procedure are open objects (§4.2). These ke
 | `protocol.timer` | protocol | Clock or event source for a time quantity | `perf_counter`, `process_time`, `cuda-events`, `cuda-synchronize`, `rdtsc` |
 | `protocol.synchronization` | protocol | Device synchronization before reading a timer | `none`, `stream`, `device` |
 | `protocol.warmup` | protocol | Warmup policy | `{"mode": "none"}`, `{"mode": "repetitions", "n_warmup": 3}`, `{"mode": "time", "seconds": 1}` |
-| `protocol.calibration` | protocol | How inner iterations are chosen; an adaptive target may be a compound of several quantities | `{"mode": "adaptive", "minimum_sample_seconds": 0.01}`, `{"mode": "adaptive", "minimum_sample_seconds": 0.01, "target": "max(cpu-time, gpu-time)"}`, `{"mode": "fixed", "inner_iterations": 100}` |
+| `protocol.calibration` | protocol | How inner iterations are chosen; an adaptive target may be a compound of several quantities | `{"mode": "adaptive", "minimum_sample_seconds": 0.01}`, `{"mode": "adaptive", "minimum_sample_seconds": 0.01, "target": "max(host-time, gpu-time)"}`, `{"mode": "fixed", "inner_iterations": 100}` |
 | `protocol.repetitions` | protocol | How many observations are requested. A harness that repeats at more than one level, as pyperf does with worker processes each producing several values, states the levels outermost first | `{"mode": "fixed", "n_repeat": 10}`, `{"mode": "adaptive", "max_seconds": 5}`, `{"mode": "fixed", "levels": [{"unit": "process", "n": 20}, {"unit": "value", "n": 3}]}` |
 | `protocol.filesystem_cache` | protocol | Requested cache action | `unchanged`, `drop-before-attempt`, `drop-before-repetition` |
 | `protocol.gc` | protocol | Garbage-collector policy during timing | `enabled`, `disabled`, `collect-before-repetition` |

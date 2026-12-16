@@ -162,8 +162,8 @@ ORDER BY workload, quantity;
 
 ```text
 workload      quantity         n     minimum   timer
-matmul        cpu-time         10    0.000212  perf_counter
 matmul        gpu-time         10    0.01836   cuda-events
+matmul        host-time        10    0.000212  perf_counter
 parquet-read  cpu-temperature  4     61.0      NULL
 parquet-read  wall-time        5     0.0363    perf_counter
 truncate      overhead-ratio   NULL  NULL      perf_counter

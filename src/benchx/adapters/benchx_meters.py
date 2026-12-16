@@ -23,7 +23,7 @@ GPU_TIME = {"gpu-time": {"unit": "s", "direction": "lower-is-better", "aggregate
 # The names whose unit and aggregate a result may rely on: a meter declaring one with another unit or aggregate is
 # refused (`select`). `wall-time` is the loop's own and no meter may declare it.
 BUILT_IN = {
-    "cpu-time": {"unit": "s", "direction": "lower-is-better", "aggregate": "sum"},
+    params.HOST_TIME_NAME: params.HOST_TIME,
     **GPU_TIME,
     "peak-rss": {"unit": "By", "direction": "lower-is-better", "aggregate": "max"},
     "gpu-peak-memory": {"unit": "By", "direction": "lower-is-better", "aggregate": "max"},
@@ -111,7 +111,7 @@ def offered_quantities(declared, args=(), registry=None, known=BUILT_IN):
     return found
 
 
-def select(declared, want, registry=None, args=(), host="cpu-time", known=None):
+def select(declared, want, registry=None, args=(), host=params.HOST_TIME_NAME, known=None):
     """The meters to run for the quantities asked for besides wall-time (`want`, a set of names).
 
     `declared` is what the benchmark names: a list of items, or a function of the case's arguments (`args`) that
@@ -396,9 +396,9 @@ REGISTRY = {cls.benchx_name: cls for cls in (TorchGpu, TorchWait, TorchPeakMemor
 def worker_meters(offered, want, args=()):
     """What a worker measures: (meters, host, extra). `offered` is what the benchmark declares as its meters, `want`
     the quantities the order asks for, `args` the case's parameter values. `extra` is what is asked beyond `wall-time`,
-    `host` is "cpu-time" when that is asked, and the meters are those `select` keeps for them."""
+    `host` is "host-time" when that is asked, and the meters are those `select` keeps for them."""
     extra = set(want) - {"wall-time"}
-    host = "cpu-time" if "cpu-time" in extra else None
+    host = params.HOST_TIME_NAME if params.HOST_TIME_NAME in extra else None
     return select(offered, extra, args=args, host=host, known=BUILT_IN), host, extra
 
 
@@ -456,7 +456,7 @@ def _waits(meter) -> bool:
 def description(run) -> dict:
     """The meters, which of them wait (by position: they are what a series of wall times depends on), which meter
     reports each quantity, and the declaration of each quantity: what the driver puts in the worker's metadata,
-    before any batch runs, so that pyperf keeps it with the run whatever happens at exit. `cpu-time`, the loop's own,
+    before any batch runs, so that pyperf keeps it with the run whatever happens at exit. `host-time`, the loop's own,
     has no meter."""
     return {
         "meters": [describe(m) for m in run.meters],

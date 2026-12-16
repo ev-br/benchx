@@ -1,6 +1,9 @@
 # 0.4.0 (unreleased)
 
 New features:
+- The pyperf, asv and pytest-benchmark adapters can report `host-time` alongside
+  `wall-time`. It measures elapsed time until the function returns, before the
+  harness waits for device work. Google Benchmark's `cpu-time` measures CPU use.
 - `bx bench PATH --adapter pytest-benchmark` runs tests written for pytest-benchmark,
   collected by pytest and timed by pyperf, including `benchmark.pedantic` with `setup`/`teardown`;
   PATH may be a node id, as for pytest. The project's pytest configuration is not read; its

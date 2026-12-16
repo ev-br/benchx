@@ -822,7 +822,7 @@ def _extra(name: str, measured: list, run: dict, walls: list) -> tuple[dict, lis
                 return failed(f"worker {pid}: a batch has neither {name} nor an error for it")
             ordinal += 1
     info = {}
-    if (index := descriptions[0].get("reported_by", {}).get(name)) is not None:  # cpu-time has no meter
+    if (index := descriptions[0].get("reported_by", {}).get(name)) is not None:  # host-time has no meter
         info["meter"] = descriptions[0]["meters"][index]  # the producer, with its version
     if errors and not observations:
         return {"status": "error", "reason": "harness.error"}, [], {**info, "message": errors[0]}

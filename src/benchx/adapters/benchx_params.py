@@ -38,7 +38,8 @@ def stable_repr(obj) -> str:
 HOOKS = ("begin", "stop", "wait", "read")
 DIRECTIONS = ("lower-is-better", "higher-is-better")
 AGGREGATES = ("sum", "max", "last")
-RESERVED = ("wall-time", "cpu-time")  # the loop's own quantity names
+HOST_TIME_NAME = "host-time"
+RESERVED = ("wall-time", HOST_TIME_NAME)  # the loop's own quantity names
 RUNNER_NAMES = ("load-average",)  # the runner's own condition measurement (runner.LOAD; a test keeps the two equal)
 MAX_NAME = 64  # the name is part of a result's file name
 HOST_TIME = {"unit": "s", "direction": "lower-is-better", "aggregate": "sum"}

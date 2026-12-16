@@ -1,9 +1,9 @@
 # Implementation plan: more quantities from the timing loop
 
-What to build, where, in which order, for `GPU_SYNC_DESIGN.md` (meter contract, loop,
-examples, decisions: not repeated here). Branch `pytest-unified-timers`, HEAD `5cfea83`.
-Each step's tests start from the checks in `gpu-sync-mwe/` (`NN_*.py`). **Nothing is in
-`src/` yet. Run on a GPU once, partly (design §11).**
+This plan for `GPU_SYNC_DESIGN.md` starts from `pytest-unified-timers` at `5cfea83`.
+See §6 for the implementation on `gpu-sync-meters`. Each step's tests start from the
+prototype checks in `gpu-sync-mwe/` (`NN_*.py`). Examples below use the current
+`host-time` name for the host stopwatch.
 
 ## 1. Scope
 
@@ -16,10 +16,9 @@ Unchanged: a case with nothing asked beyond `wall-time` and no waiting meter get
 branch's loop and none of the work below: no metadata keys, no recorder, no file (`01`).
 Existing series' protocol keys do not move (§3.2, §3.7).
 
-Decided (design §9.8): when `cpu-time` is asked and there is nothing to `stop` or `wait`
-for, the metered loop runs with no meters and reports it equal to `wall-time`. This is
-the only case where a CPU-only function does not get the branch's loop, and only when
-`cpu-time` is asked.
+When `host-time` is requested and there is nothing to `stop` or `wait` for, the metered
+loop reports the same reading for `host-time` and `wall-time` (design §9.8). It can
+report `host-time` even when the benchmark declares no meters.
 
 Undecided: design §9.9 (a GPU function declared with no waiting meter: a docs note, or a
 warning at listing). No step depends on it.
@@ -59,8 +58,8 @@ accelerator. `04`'s driver exits in the manager before building anything (`if no
 runner.args.worker: … sys.exit(0)`): benchx's driver needs that guard. `04` shows the
 guard works, not that benchx's driver has it.
 
-A function benchmark with no meters, default granularity and no `cpu-time` asked gets the
-branch's loop; `cpu-time` asked selects the metered loop with no meters (`03`). `01`
+A function benchmark with no meters, default granularity and no `host-time` asked gets the
+branch's loop; `host-time` asked selects the metered loop with no meters (`03`). `01`
 compares the loop with no meters with commit 5cfea83, not the working tree; its
 replacement test must too.
 
@@ -128,7 +127,7 @@ env, timeout, native_path, …)` (`:479`), and passes `order["quantities"]` only
 
 pyperf keeps one float per value, so the worker writes the other quantities itself. `04`
 runs the worker side with pyperf 2.11.0 and a driver shaped like benchx's: a calibrated
-run of two processes asking for `cpu-time`, `gpu-time`, `nfev`, `peak-rss`; one process
+run of two processes asking for `host-time`, `gpu-time`, `nfev`, `peak-rss`; one process
 with `--loops 32` asking for `gpu-time` and `nfev`; one whose `nfev` function raises. It
 does not run steps 3 and 5, the adapter's failure rules, or the asv and pytest drivers
 (§6).
@@ -155,7 +154,7 @@ does not run steps 3 and 5, the adapter's failure rules, or the asv and pytest d
      {"loops": 32,
       "wall": 0.06722110882401466,
       "errors": {},
-      "parts": {"cpu-time": 0.00010389,
+      "parts": {"host-time": 0.00010389,
                 "nfev": 7,
                 "gpu-time": 0.06704031676054001,
                 "peak-rss": 20492288}},
@@ -179,7 +178,7 @@ does not run steps 3 and 5, the adapter's failure rules, or the asv and pytest d
                "unit": "1"},
       "peak-rss": {"aggregate": "max", "direction": "lower-is-better",
                    "unit": "By"},
-      "cpu-time": {"aggregate": "sum", "direction": "lower-is-better",
+      "host-time": {"aggregate": "sum", "direction": "lower-is-better",
                    "unit": "s"}}}
    ```
 
@@ -195,7 +194,7 @@ does not run steps 3 and 5, the adapter's failure rules, or the asv and pytest d
    both, for the quantities that need them.
 5. **Results.** For the row above (32 loops) pyperf stored `0.0021006596…` = `wall / 32`:
    `wall-time`, if listed. `gpu-time` has `aggregate: "sum"`: `0.06704031… / 32` =
-   `2.095e-03`; `cpu-time`: `1.039e-04 / 32` = `3.2e-06`; `nfev` and `peak-rss` are not
+   `2.095e-03`; `host-time`: `1.039e-04 / 32` = `3.2e-06`; `nfev` and `peak-rss` are not
    sums: `7` and `20492288` bytes as is. Each observation carries the `ordinal` and a
    `group` of its batch's `wall-time` observation (as `pyperf.py:600` sets them), and the
    results share an `attempt_key`, which is how `harness-adapter.md` §6.3 pairs cupyx's
@@ -264,7 +263,7 @@ and timed-out results, which have no worker file. Today `pyperf.skipped` (`:573`
 `translate` (`:595`) index the static `QUANTITIES` before any status is decided, and an
 unknown name raises `KeyError`. So the declaration cannot come only from the worker.
 
-- Built-in names (`wall-time`, `cpu-time`, `gpu-time`, `peak-rss`, `gpu-peak-memory`)
+- Built-in names (`wall-time`, `host-time`, `gpu-time`, `peak-rss`, `gpu-peak-memory`)
   stay in the adapter's table.
 - A user's name is declared by the benchmark's meters and collected at listing (§3.5):
   the pyperf lister already imports the module and prints `{"name", "params",
@@ -439,11 +438,10 @@ What the follow-up adds, and where (read, not run):
    `protocol.<adapter>.meters` (§3.7); bump `PRODUCER` and `mapping_version` of the
    pyperf, asv and pytest adapters (`pyperf.py:70`, `asv.py:81`, `pytestbench.py:50`);
    the three static-name checks (`config.py:225`, `runner.py:111`, `session.py:274`);
-   `runner.py:669-680` (§3.10). Existing tests and text that change with the static table
-   of §3.6, here and not earlier because nothing reports `cpu-time` before:
-   `tests/test_config.py:79` and `tests/test_pyperf.py:451` assert that the pyperf family
-   refuses `cpu-time`; the `--quantity` help says only google-benchmark reports it
-   (`cli.py:1312`). Tests from `04`.
+   `runner.py:669-680` (§3.10). The `--quantity` help distinguishes the pyperf family's
+   `host-time` from Google Benchmark's `cpu-time`. Test that pyperf refuses `cpu-time`
+   at listing unless a benchmark declares it, and that Google Benchmark refuses
+   `host-time`. Tests from `04`.
 6. **asv:** the DRIVER calls that function with `host` and `want`; `time_func` passes
    `meters` and `per_call` and carries `parts`, `errors`, `units`, `meters` on both
    callables it returns.
@@ -468,15 +466,21 @@ What the follow-up adds, and where (read, not run):
   meters by hand on a GPU machine; its checks become the GPU runner's tests.
 - Docs: `docs/benchx.md` (the setting and its table), the `timed_loop` docstring,
   `harness-adapter.md` §6.3, the `--quantity` help; a sentence that the pyperf family's
-  `cpu-time` is the host clock before the wait (design §4.5); a sentence that a user
+  `host-time` is the host clock before the wait (design §4.5); a sentence that a user
   listing their own meters puts the device clock last (design §4.4).
 
-## 6. Not verified
+## 6. Verification and remaining gaps
 
 Steps 1 to 8 are implemented on `gpu-sync-meters` (step 5 in three commits, step 8 as one
-example, `examples/meters`), with a fix commit after an independent review. The full
-suite passes, and each step's tests were checked to fail when the code they cover is
-broken. What that does not show:
+example, `examples/meters`). The full suite passes, and each step's tests were checked
+to fail when the code they cover is broken.
+
+A four-round `bx compare` check across two Git revisions in a temporary repository
+stored `wall-time`, `host-time` and `nfev` for all eight attempts. A simulated wait
+appeared only in `wall-time`. Reading the run back from Parquet reproduced the same
+comparison for all three quantities.
+
+### Remaining gaps and limits
 
 - **No real GPU.** The torch, cupy and JAX meters are in `src/benchx/adapters/
   benchx_meters.py`. They were run against stand-in modules (`tests/test_meters.py`: call
@@ -485,8 +489,6 @@ broken. What that does not show:
   `src/` have not. Their cost is design §10.
 - **The two GPU questions of §11 stay open:** torch events stamped late on an idle stream
   (`g09`), and the extra cost of cupy in per-call mode (`g10`, written, not run).
-- **Not run:** `bx compare` over real git revisions with more than one quantity (a review
-  ran it between two directories), and the store beyond a four-result ingest of `nfev`.
 - **Reasoned only:** a worker killed by the timeout writes no file (`kill_group`,
   `base.py:219`); pid reuse between workers of one case (the row count and the stored
   wall time would disagree: `adapter.mapping-failed`); a stale parts directory.

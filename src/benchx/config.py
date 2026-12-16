@@ -246,7 +246,7 @@ def merge(base: dict, over: dict) -> dict:
 
 
 def parse_quantities(text: str) -> list[str]:
-    """`--quantity wall-time,cpu-time` as a list; ConfigError on an empty or repeated name."""
+    """`--quantity wall-time,host-time` as a list; ConfigError on an empty or repeated name."""
     names = [name.strip() for name in text.split(",")]
     if not all(names):
         raise ConfigError(f"--quantity wants comma-separated names, not {text!r}")

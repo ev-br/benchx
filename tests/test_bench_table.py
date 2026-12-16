@@ -46,8 +46,8 @@ def test_a_run_of_one_count_is_written_as_counts_not_as_seconds_and_says_which_q
 
 
 def test_a_run_of_one_quantity_that_is_not_the_wall_time_says_which_it_is_even_when_it_is_a_time():
-    (header, rule, row) = table(result("cpu-time", "s", [0.002, 0.002]))
-    assert header.split()[:2] == ["case", "quantity"] and row.split()[1] == "cpu-time"
+    (header, rule, row) = table(result("host-time", "s", [0.002, 0.002]))
+    assert header.split()[:2] == ["case", "quantity"] and row.split()[1] == "host-time"
 
 
 def test_a_result_with_no_quantity_is_a_time_as_before():

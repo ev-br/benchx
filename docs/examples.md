@@ -39,8 +39,8 @@ in this repository.
   `bx bench`, the local store, and `bx series` / `bx history`.
 - [`matmul-params`](examples/matmul-params.md) — one benchmark function with several parameter
   combinations (sizes, numpy and torch), and a numpy-vs-torch comparison with `bx compare`.
-- [`meters`](examples/meters.md) — quantities beyond wall-time in one run: a number the function returns,
-  CPU time, Python allocations, declared as `meters` of a benchmark.
+- [`meters`](examples/meters.md) — collect `host-time` alongside `wall-time` and use meters
+  for a number the function returns, process CPU time and Python allocations.
 
 ## Additional, cookbook-style examples
 

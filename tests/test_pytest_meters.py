@@ -94,25 +94,25 @@ def measure(root, filter_, quantities, key="m"):
 
 
 def test_a_mark_on_the_test_gives_the_quantity_beside_the_wall_time(suite):
-    found = measure(suite, "test_counts", ["wall-time", "cpu-time", "nfev"])
+    found = measure(suite, "test_counts", ["wall-time", "host-time", "nfev"])
     name = f"{FILE}::test_counts"
     assert {d["measurement"]["status"] for d in found.values()} == {"success"}
     assert {o["value"] for o in found[(name, "{}", "nfev")]["measurement"]["observations"]} == {7}
     wall = [o["value"] for o in found[(name, "{}", "wall-time")]["measurement"]["observations"]]
-    cpu = [o["value"] for o in found[(name, "{}", "cpu-time")]["measurement"]["observations"]]
-    assert cpu == pytest.approx(wall, rel=1e-9)  # nothing waits: the host time is the wall time
+    host = [o["value"] for o in found[(name, "{}", "host-time")]["measurement"]["observations"]]
+    assert host == pytest.approx(wall, rel=1e-9)  # nothing waits: the host time is the wall time
 
 
 def test_pedantic_with_a_setup_makes_every_call_a_batch_of_one_combined_by_the_aggregates(suite):
-    found = measure(suite, "test_pedantic", ["wall-time", "cpu-time", "ncalls"])
+    found = measure(suite, "test_pedantic", ["wall-time", "host-time", "ncalls"])
     name = f"{FILE}::test_pedantic"
     ncalls = found[(name, "{}", "ncalls")]["measurement"]
     assert ncalls["status"] == "success" and len(ncalls["observations"]) == 4
     # every call is a batch of one that reports 1; a sum over the `loops` calls, divided by `loops`, is 1
     assert [o["value"] for o in ncalls["observations"]] == pytest.approx([1.0] * 4)
     wall = [o["value"] for o in found[(name, "{}", "wall-time")]["measurement"]["observations"]]
-    cpu = [o["value"] for o in found[(name, "{}", "cpu-time")]["measurement"]["observations"]]
-    assert cpu == pytest.approx(wall, rel=1e-9)  # per-call host times add up as the per-call wall times do
+    host = [o["value"] for o in found[(name, "{}", "host-time")]["measurement"]["observations"]]
+    assert host == pytest.approx(wall, rel=1e-9)  # per-call host times add up as the per-call wall times do
 
 
 def test_a_parametrizations_mark_overrides_the_functions_mark(suite):

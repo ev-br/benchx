@@ -67,9 +67,9 @@ def test_a_waiting_meter_makes_the_wall_time_the_time_to_completion(dev, make):
 
 
 def test_the_gpu_meter_reports_the_device_time_next_to_the_wall_time(dev):
-    wall, run = batch(dev, lambda: dev.launch(KERNEL), [Gpu(dev)], host="cpu-time")
-    assert set(run.parts) == {"cpu-time", "gpu-time"} and run.errors == {}
-    assert run.parts["cpu-time"] < wall / 4  # the host only issued the calls
+    wall, run = batch(dev, lambda: dev.launch(KERNEL), [Gpu(dev)], host="host-time")
+    assert set(run.parts) == {"host-time", "gpu-time"} and run.errors == {}
+    assert run.parts["host-time"] < wall / 4  # the host only issued the calls
     assert WORK * 0.9 <= run.parts["gpu-time"] <= wall + 0.001  # the events bracket the whole batch
 
 
@@ -140,22 +140,22 @@ def test_one_setting_for_all_meters_runs_every_method_of_both_once_per_batch_or_
     assert counts == dict.fromkeys(counts, 10 if per_call else 2)
 
 
-# --- the host time (`cpu-time`)
+# --- the host time (`host-time`)
 
 
 @pytest.mark.parametrize("per_call", [False, True])
 def test_the_host_time_asked_for_with_no_meter_is_the_wall_time(per_call):
     ticks = iter(range(0, 100, 3))  # every batch reads the clock twice: 3 s per batch
-    run = params.timed_loop(lambda: None, host="cpu-time", per_call=per_call, timer=lambda: next(ticks))
+    run = params.timed_loop(lambda: None, host="host-time", per_call=per_call, timer=lambda: next(ticks))
     wall = run(4)
-    assert run.parts == {"cpu-time": wall} and run.units["cpu-time"]["unit"] == "s"
+    assert run.parts == {"host-time": wall} and run.units["host-time"]["unit"] == "s"
     assert wall == (12 if per_call else 3)
 
 
 def test_the_host_time_with_a_meter_that_only_reads_is_the_wall_time():
-    run = params.timed_loop(lambda: None, meters=[Reporter({"n": UNIT}, {"n": 1})], host="cpu-time")
+    run = params.timed_loop(lambda: None, meters=[Reporter({"n": UNIT}, {"n": 1})], host="host-time")
     wall = run(3)
-    assert run.parts == {"n": 1, "cpu-time": wall}
+    assert run.parts == {"n": 1, "host-time": wall}
 
 
 def test_the_host_time_is_read_before_any_stop_or_wait():
@@ -175,12 +175,12 @@ def test_the_host_time_is_read_before_any_stop_or_wait():
             return {"m": 1}
 
     f = lambda: time.sleep(0.002)  # noqa: E731
-    run = params.timed_loop(f, meters=[Noop()], host="cpu-time")
+    run = params.timed_loop(f, meters=[Noop()], host="host-time")
     wall = run(5)
-    assert 0 <= wall - run.parts["cpu-time"] < 0.001  # a wait that does nothing: the same reading, almost
-    run = params.timed_loop(f, meters=[SlowStop()], host="cpu-time")
+    assert 0 <= wall - run.parts["host-time"] < 0.001  # a wait that does nothing: the same reading, almost
+    run = params.timed_loop(f, meters=[SlowStop()], host="host-time")
     wall = run(5)
-    assert wall - run.parts["cpu-time"] >= 0.0025  # a 3 ms stop is in the wall time and after the host time
+    assert wall - run.parts["host-time"] >= 0.0025  # a 3 ms stop is in the wall time and after the host time
 
 
 def test_a_function_that_uses_the_host_and_the_device_has_each_part_in_its_number(dev):
@@ -188,8 +188,8 @@ def test_a_function_that_uses_the_host_and_the_device_has_each_part_in_its_numbe
         time.sleep(0.003)
         return dev.launch(KERNEL)
 
-    wall, run = batch(dev, host_then_kernel, [Gpu(dev)], loops=1, host="cpu-time")
-    assert run.parts["cpu-time"] >= 0.003 and run.parts["cpu-time"] < 0.003 + KERNEL / 2
+    wall, run = batch(dev, host_then_kernel, [Gpu(dev)], loops=1, host="host-time")
+    assert run.parts["host-time"] >= 0.003 and run.parts["host-time"] < 0.003 + KERNEL / 2
     assert run.parts["gpu-time"] >= 0.9 * (0.003 + KERNEL)  # the events bracket the host work too
     assert wall >= 0.003 + KERNEL * 0.9
 
@@ -230,7 +230,7 @@ def test_a_quantity_needs_a_unit_and_a_known_aggregate():
     assert "aggregate must be one of" in refused(meters=[Reporter({"x": {"unit": "1", "aggregate": "mean"}}, {"x": 1})])
 
 
-@pytest.mark.parametrize("name", ["wall-time", "cpu-time"])
+@pytest.mark.parametrize("name", ["wall-time", "host-time"])
 def test_the_loops_own_names_are_refused_even_when_the_host_time_is_not_asked(name):
     assert "own name" in refused(meters=[Reporter({name: UNIT}, {name: 1})])
 
@@ -363,9 +363,9 @@ def test_the_collector_is_off_from_before_begin_until_after_read_and_back_as_it_
 
 
 def test_the_declarations_have_their_defaults_and_the_host_time_is_in_seconds():
-    run = params.timed_loop(lambda: None, meters=[Reporter({"x": UNIT}, {"x": 1})], host="cpu-time")
+    run = params.timed_loop(lambda: None, meters=[Reporter({"x": UNIT}, {"x": 1})], host="host-time")
     assert run.units["x"] == {"unit": "1", "direction": "lower-is-better", "aggregate": "last"}
-    assert run.units["cpu-time"] == {"unit": "s", "direction": "lower-is-better", "aggregate": "sum"}
+    assert run.units["host-time"] == {"unit": "s", "direction": "lower-is-better", "aggregate": "sum"}
 
 
 # --- per call
@@ -448,7 +448,7 @@ def test_before_without_per_call_is_refused_not_silently_ignored():
 
 
 def test_carry_makes_a_wrapper_report_what_the_loop_it_calls_reports():
-    loop = params.timed_loop(lambda: "result", meters=[Reporter({"x": UNIT}, {"x": 5})], host="cpu-time")
+    loop = params.timed_loop(lambda: "result", meters=[Reporter({"x": UNIT}, {"x": 5})], host="host-time")
 
     def wrapper(loops):
         total = loop(loops)
@@ -456,7 +456,7 @@ def test_carry_makes_a_wrapper_report_what_the_loop_it_calls_reports():
         return total
 
     params.carry(wrapper, loop)  # at build: nothing has run, and the declarations are known
-    assert set(wrapper.units) == {"x", "cpu-time"} and wrapper.meters == loop.meters and wrapper.parts == {}
+    assert set(wrapper.units) == {"x", "host-time"} and wrapper.meters == loop.meters and wrapper.parts == {}
     wrapper(2)
     assert wrapper.parts == loop.parts and wrapper.parts["x"] == 5
     assert not hasattr(wrapper, "last")  # a copy of the last result would live through the next batch
@@ -479,10 +479,9 @@ def test_combine_folds_a_batch_in_by_each_aggregate_and_keeps_the_first_error():
 
 def test_declarations_are_what_a_loop_built_with_the_meters_has_as_units():
     meters = [Series(), Reporter({"x": UNIT}, {"x": 1})]
-    assert (
-        params.declarations(meters, "cpu-time") == params.timed_loop(lambda: None, meters=meters, host="cpu-time").units
-    )
-    assert "cpu-time" not in params.declarations(meters)
+    run = params.timed_loop(lambda: None, meters=meters, host="host-time")
+    assert params.declarations(meters, "host-time") == run.units
+    assert "host-time" not in params.declarations(meters)
 
 
 class Misnamed:
