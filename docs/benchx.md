@@ -244,7 +244,9 @@ that over its module's). `meters` is a list, a dict of functions of what the fun
 (`{"nfev": lambda result: result.nfev}`), or a function of the parameters, in the order of the
 function's arguments, that returns one of those. `meters` is a name benchx reads: a value that is
 not a meter (a number, a class instead of an instance, a meter with `quantities` and no `read`, a bad
-unit or direction) is refused when the suite is listed, even if only wall time is asked, because a
+unit or direction, two meters for one quantity, a name with a space or a comma or over 64 characters,
+or `load-average`, which the runner uses) is refused when the suite is listed, even if only wall time
+is asked, because a
 waiting meter that was ignored would leave the synchronization out of the wall time. A meter is an object with up to four methods the loop calls (`begin` and `stop`
 around the clock, `wait` inside it, `read` after it) and a `quantities` dict with each unit,
 direction and how a batch adds up (`sum`, `max`, `last`). benchx ships `benchx:torch-gpu`,
@@ -255,8 +257,9 @@ A meter that measures something nobody asked for is not run, except one that wai
 time depends on it: the meters that wait are in `protocol.<adapter>.meters`, so a series of waited
 wall times is not compared with an unwaited one, and the meter that produced a quantity is in that
 result's `provenance.info.meter`. A case whose meters do not report an asked quantity is `skipped`
-(`harness.not-applicable`); a meter that fails costs its own quantity only. A name no selected
-benchmark declares is refused before any case runs. When a benchmark lists its own meters, a device
+(`harness.not-applicable`); a `read` that fails costs its own quantity only (a `begin`, `stop`, `wait`
+or `bind` that raises fails the case: the clock around it can no longer be trusted). A name no
+selected benchmark declares is refused before any case runs. When a benchmark lists its own meters, a device
 clock (events) goes last; an asv `timer` attribute replaces the clock of the whole loop, so a
 benchmark with meters needs a wall clock there. `examples/meters` runs it.
 

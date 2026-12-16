@@ -276,7 +276,13 @@ def list_cases(runnable, case_filter, env, timeout=None) -> list[str]:
             continue
         if "meters_error" in info:
             raise Unsupported(f"cannot read the meters of {info['name']}: {info['meters_error']}")
-        pyperf._declare(runnable["declared"], info["name"], info.get("quantities", {}), runnable["benchmark_dir"])
+        pyperf.declare_cases(
+            runnable["declared"],
+            info["name"],
+            info.get("quantities", {}),
+            [(case, index) for case, (_, index) in selected],
+            runnable["benchmark_dir"],
+        )
         runnable["benchmarks"][info["name"]] = info
         for case, target in selected:
             if runnable["cases"].setdefault(case, target) != target:

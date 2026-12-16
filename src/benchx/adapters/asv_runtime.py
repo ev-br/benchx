@@ -21,6 +21,7 @@ import importlib
 import importlib.machinery
 import importlib.util
 import inspect
+import itertools
 import json
 import os
 import pkgutil
@@ -201,13 +202,13 @@ class Benchmark:
         the parameters, one such dict per combination of them. Read from the meters' classes, building none."""
         offer = self.offered_meters()
         if callable(offer) and not any(hasattr(offer, hook) for hook in params_.HOOKS):
-            count = 1
-            for values in self.raw_params:
-                count *= len(values)
-            return [
-                meters_.offered_quantities(offer, params_.combination(self.raw_params, i) if self.raw_params else ())
-                for i in range(count)
-            ]
+            found = []
+            for combination in itertools.product(*self.raw_params):  # one entry each: a text is the error of that one
+                try:
+                    found.append(meters_.offered_quantities(offer, combination))
+                except Exception as error:  # only a case that is selected is refused for it
+                    found.append(f"{type(error).__name__}: {error}")
+            return found
         return meters_.offered_quantities(offer)
 
     def describe(self) -> dict:

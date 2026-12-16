@@ -346,3 +346,13 @@ def test_a_quantity_other_than_the_wall_time_is_named_in_its_row_of_the_change_t
     shown = tables.render(evaluate([*docs, *extra]), [*docs, *extra]).split("\n")
     rows = [line for line in shown if line.startswith("| +") and PLAIN in line]
     assert len(rows) == 2 and sorted(line.split("|")[-2].strip() for line in rows) == [PLAIN, f"{PLAIN} (nfev)"]
+
+
+def test_a_count_or_a_number_of_bytes_in_the_compare_tables_keeps_its_digits():
+    assert tables.human(12345, 0.0, "1") == "12345±0"
+    assert tables.human(12345678, None, "By") == "12345678 By"
+    assert tables.human(1.2345, 0.01, "1") == "1.23±0.01"  # not a whole number: three digits as before
+
+
+def test_an_infinite_value_in_the_compare_tables_is_not_a_crash():
+    assert tables.human(float("inf"), None, "1") == "inf"

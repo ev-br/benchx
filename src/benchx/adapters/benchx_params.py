@@ -39,6 +39,8 @@ HOOKS = ("begin", "stop", "wait", "read")
 DIRECTIONS = ("lower-is-better", "higher-is-better")
 AGGREGATES = ("sum", "max", "last")
 RESERVED = ("wall-time", "cpu-time")  # the loop's own quantity names
+RUNNER_NAMES = ("load-average",)  # the runner's own condition measurement (runner.LOAD; a test keeps the two equal)
+MAX_NAME = 64  # the name is part of a result's file name
 HOST_TIME = {"unit": "s", "direction": "lower-is-better", "aggregate": "sum"}
 
 
@@ -130,13 +132,19 @@ def _declared(meter) -> dict:
     string), a direction is lower-is-better, an aggregate is the last call's."""
     out = {}
     for name, declaration in getattr(meter, "quantities", {}).items():
-        if not isinstance(name, str) or not name or any(c.isspace() or c == "," for c in name):
+        if not isinstance(name, str) or not name or any(c.isspace() or c == "," for c in name) or len(name) > MAX_NAME:
             raise TypeError(
-                f"{name!r}: a quantity name is a word, without spaces or commas (`--quantity` splits on them)"
+                f"{name!r}: a quantity name is a word of at most {MAX_NAME} characters, without spaces or commas "
+                f"(`--quantity` splits on them)"
             )
         if not isinstance(declaration.get("unit"), str) or not declaration["unit"]:
             raise TypeError(f"{name!r}: a quantity needs a unit, a string")
-        out[name] = {"direction": "lower-is-better", "aggregate": "last", **declaration}
+        # only what a result carries: another key of the declaration (a note, a numpy scalar) could not be written as JSON
+        out[name] = {
+            "unit": declaration["unit"],
+            "direction": declaration.get("direction", "lower-is-better"),
+            "aggregate": declaration.get("aggregate", "last"),
+        }
         if out[name]["direction"] not in DIRECTIONS:
             raise TypeError(f"{name!r}: direction must be one of {DIRECTIONS}")
         if out[name]["aggregate"] not in AGGREGATES:
@@ -174,7 +182,7 @@ def check_meter(meter) -> None:
 
 def _check_meters(meters, func, host):
     """Refuse what would time the launches only, or fail at the first batch inside the worker; call `bind`."""
-    names = set(RESERVED) | ({host} if host else set())
+    names = set(RESERVED) | set(RUNNER_NAMES) | ({host} if host else set())
     for meter in meters:
         check_meter(meter)
         bind = getattr(meter, "bind", None)

@@ -205,7 +205,7 @@ def _project(root: Path) -> str | None:
 
 
 LISTER = r"""
-import importlib.util, json, os, sys
+import importlib.util, itertools, json, os, sys
 module_path, params_path, meters_path = sys.argv[1], sys.argv[2], sys.argv[3]
 sys.path[:0] = [os.path.dirname(module_path), os.getcwd()]
 spec = importlib.util.spec_from_file_location("benchx_params", params_path)
@@ -233,12 +233,12 @@ for name, func in sorted(vars(module).items()):
         try:  # what its meters can report: one entry for all cases, or one per combination for a function of them
             offer = getattr(func, "meters", None)
             if callable(offer) and not any(hasattr(offer, hook) for hook in params.HOOKS):
-                count = 1
-                for value in values:
-                    count *= len(value)
-                info["quantities"] = [
-                    meters.offered_quantities(offer, params.combination(values, i) if values else ())
-                    for i in range(count)]
+                info["quantities"] = []
+                for combination in itertools.product(*values):  # one entry each: a text is the error of that one
+                    try:
+                        info["quantities"].append(meters.offered_quantities(offer, combination))
+                    except Exception as error:  # only a case that is selected is refused for it
+                        info["quantities"].append(f"{type(error).__name__}: {error}")
             else:
                 info["quantities"] = meters.offered_quantities(offer)
         except Exception as error:
@@ -297,7 +297,7 @@ def list_cases(runnable, case_filter, env, timeout=None) -> list[str]:
             raise Unsupported(f"cannot read the meters of {name} in {where}: {info['meters_error']}")
         if info.get("version") is None:
             unversioned.append(name)
-        _declare(runnable["declared"], name, info.get("quantities", {}), where)
+        declare_cases(runnable["declared"], name, info.get("quantities", {}), selected, where)
         runnable["benchmarks"][name] = info
         for case, index in selected:
             runnable["cases"][case] = (name, index)
@@ -334,16 +334,27 @@ def list_cases(runnable, case_filter, env, timeout=None) -> list[str]:
 workload = parametrized_workload  # the function, and its parameters as value strings
 
 
-def _declare(declared: dict, benchmark: str, offered, where) -> None:
-    """Add what `benchmark`'s meters can report (one dict for all its cases, or a list of them, one per combination
-    of its params) to the suite's `declared`: a name is declared once, for the suite, so its unit is never in doubt."""
-    for found in offered if isinstance(offered, list) else [offered]:
-        for name, declaration in found.items():
-            if declared.setdefault(name, declaration) != declaration:
-                raise Unsupported(
-                    f"{name!r} is declared differently by {benchmark} and by another benchmark of {where}: "
-                    f"{declaration} and {declared[name]}"
-                )
+def _declare(declared: dict, benchmark: str, found: dict, where) -> None:
+    """Add what `benchmark`'s meters can report to the suite's `declared`: a name is declared once, for the suite, so
+    its unit is never in doubt."""
+    for name, declaration in found.items():
+        if declared.setdefault(name, declaration) != declaration:
+            raise Unsupported(
+                f"{name!r} is declared differently by {benchmark} and by another benchmark of {where}: "
+                f"{declaration} and {declared[name]}"
+            )
+
+
+def declare_cases(declared: dict, benchmark: str, offered, selected, where) -> None:
+    """Add to the suite's `declared` what the meters of the selected cases can report. `offered` is one dict for all
+    of a benchmark's cases, or a list with one entry per combination of its params, a text where reading that
+    combination's meters failed: only a selected combination is refused for that, as a case not selected is not run.
+    `selected` are (case id, combination index or None) pairs."""
+    for case, index in selected:
+        found = offered[index or 0] if isinstance(offered, list) else offered
+        if isinstance(found, str):
+            raise Unsupported(f"cannot read the meters of {case} in {where}: {found}")
+        _declare(declared, benchmark, found, where)
 
 
 def case_quantities(runnable, case) -> dict:
@@ -774,6 +785,13 @@ def _extra(name: str, measured: list, run: dict, walls: list) -> tuple[dict, lis
         )
     if not all(name in found for found in described):
         return failed(f"the workers did not all measure {name}: their meters differed")
+    # The result's unit and direction are the table's or the listing's; a worker that declared another (a `meters`
+    # function that answers differently in the worker) would have its numbers labelled with the wrong unit.
+    expected = benchx_meters.BUILT_IN.get(name) or run["declared"].get(name)
+    for found in described:
+        said = {key: found[name].get(key) for key in ("unit", "direction", "aggregate")}
+        if expected and said != {key: expected.get(key) for key in said}:
+            return failed(f"a worker declared {name} as {said}, where the listing and the adapter say {expected}")
     workers = run["native"].get("benchx_parts", {}).get("workers", {})
     observations, errors, ordinal = [], [], 0
     for (r, md), found in zip(measured, described):

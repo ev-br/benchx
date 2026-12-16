@@ -533,9 +533,9 @@ def test_a_quantity_name_that_could_never_be_asked_for_is_refused(name):
         def read(self, state, value):
             return {name: 1}
 
-    with pytest.raises(TypeError, match="a word, without spaces or commas"):
+    with pytest.raises(TypeError, match="a word of at most 64 characters, without spaces or commas"):
         meters.offered_quantities([M()])
-    with pytest.raises(TypeError, match="a word, without spaces or commas"):
+    with pytest.raises(TypeError, match="a word of at most 64 characters, without spaces or commas"):
         params.timed_loop(lambda: None, meters=[M()])
 
 
@@ -551,3 +551,68 @@ def test_a_function_of_the_parameters_with_nothing_for_a_variant_gives_no_meters
     assert meters.offered_quantities(declared, ("numpy",)) == {}
     assert meters.select(declared, set(), args=("numpy",)) == []
     assert set(meters.offered_quantities(declared, ("torch",))) == {"nfev"}
+
+
+def test_a_quantity_name_too_long_for_a_file_name_is_refused():
+    class M:
+        quantities = {"x" * 65: {"unit": "1"}}
+
+        def read(self, state, value):
+            return {"x" * 65: 1}
+
+    with pytest.raises(TypeError, match="at most 64 characters"):
+        meters.offered_quantities([M()])
+    M.quantities = {"x" * 64: {"unit": "1"}}
+    assert list(meters.offered_quantities([M()])) == ["x" * 64]
+
+
+def test_a_declaration_keeps_only_what_a_result_carries_so_it_can_be_listed_as_json():
+    class M:
+        quantities = {"x": {"unit": "1", "note": object(), "direction": "higher-is-better"}}
+
+        def read(self, state, value):
+            return {"x": 1}
+
+    declared = meters.offered_quantities([M()])
+    assert declared == {"x": {"unit": "1", "direction": "higher-is-better", "aggregate": "last"}}
+    json.dumps(declared)
+
+
+def test_the_runners_own_load_average_is_not_a_name_a_meter_may_take():
+    from benchx import runner
+
+    assert params.RUNNER_NAMES == (runner.LOAD["name"],)  # the loop module cannot import the runner: kept equal here
+
+    class M:
+        quantities = {"load-average": {"unit": "1"}}
+
+        def read(self, state, value):
+            return {"load-average": 1}
+
+    with pytest.raises(TypeError, match="a name benchx uses itself"):
+        meters.offered_quantities([M()])
+    with pytest.raises(TypeError, match="reported twice or is the loop's own name"):
+        params.timed_loop(lambda: None, meters=[M()])
+
+
+def test_a_built_in_name_must_have_the_adapters_direction_too():
+    class M:
+        quantities = {"gpu-time": {"unit": "s", "aggregate": "sum", "direction": "higher-is-better"}}
+
+        def read(self, state, value):
+            return {"gpu-time": 1}
+
+    with pytest.raises(TypeError, match="direction 'higher-is-better', the adapter's is 'lower-is-better'"):
+        meters.offered_quantities([M()])
+
+
+def test_two_meters_of_one_benchmark_may_not_report_one_quantity():
+    class M:
+        quantities = {"x": {"unit": "1"}}
+
+        def read(self, state, value):
+            return {"x": 1}
+
+    for declared in ([M(), M()], [M(), {"x": lambda r: 1}], [{"x": lambda r: 1}, {"x": lambda r: 2}]):
+        with pytest.raises(TypeError, match="reported by two meters of one benchmark"):
+            meters.offered_quantities(declared)

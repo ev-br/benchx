@@ -76,7 +76,10 @@ def human(value, spread, unit) -> str:
     if value is None or value != value:
         return "n/a"
     if unit != "s":  # a dimensionless quantity (unit `1`) has no unit to write
-        shown = _float(value, 3) + (f"±{_float(spread, 1, 2)}" if spread is not None else "")
+        whole = unit in ("1", "By") and float(value).is_integer()  # a count or a number of bytes keeps every digit
+        shown = (str(int(value)) if whole else _float(value, 3)) + (
+            f"±{_float(spread, 1, 2)}" if spread is not None else ""
+        )
         return shown if unit == "1" else f"{shown} {unit}"
     scale = spread if value == 0 and spread is not None else value
     units = TIME_UNITS if scale != 0 else (("s", 1), ("m", 60))

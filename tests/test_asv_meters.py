@@ -231,3 +231,23 @@ def test_a_timer_that_does_not_count_waiting_is_refused_with_a_meter_that_waits(
     ]
     assert doc["measurement"]["status"] == "error"
     assert "needs a wall clock" in doc["provenance"]["info"]["message"]
+
+
+def test_a_meters_function_that_fails_for_one_combination_refuses_only_a_case_that_selects_it(suite, caplog):
+    (suite / "benchmarks" / "bm.py").write_text(
+        textwrap.dedent("""
+            BACKENDS = {"a": {"nfev": lambda result: 1}}
+
+            class Mixed:
+                params = [["a", "b"]]
+                param_names = ["backend"]
+                meters = staticmethod(lambda backend: BACKENDS[backend])  # nothing for "b": a KeyError
+
+                def time_x(self, backend):
+                    return {}
+        """)
+    )
+    good = measure(suite, r"Mixed.*\('a'\)", ["wall-time", "nfev"], key="good")
+    assert good[("bm.Mixed.time_x", json.dumps({"backend": "'a'"}), "nfev")]["measurement"]["status"] == "success"
+    code = cli.main([*ASV, "--filter", "Mixed", "--run-key", "both", "--no-ingest", *FAST])
+    assert code != cli.EXIT_OK and "KeyError: 'b'" in caplog.text

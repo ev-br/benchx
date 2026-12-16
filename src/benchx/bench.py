@@ -133,8 +133,8 @@ def _value(number, unit) -> str:
         return "-"
     if unit == "s":
         return _time(number)
-    if unit == "1":
-        return f"{number:.4g}"
+    if unit == "1":  # a count: every digit of a big one (1.234e+04 is not 12345)
+        return f"{number:.4g}" if abs(number) < 1e4 else f"{number:.0f}"
     if unit == "By":
         for scale, name in ((1024**3, "GiB"), (1024**2, "MiB"), (1024, "KiB")):
             if abs(number) >= scale:

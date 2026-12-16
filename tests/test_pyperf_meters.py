@@ -368,7 +368,7 @@ def test_the_listing_refuses_what_would_fail_in_every_worker(tmp_path, tree):
     refused(
         "class M:\n    quantities = {'wall-time': {'unit': 's'}}\n    def read(s, a, b):\n        return {'wall-time': 1}\n"
         "def bench_a(): pass\nbench_a.meters = [M()]\n",
-        "the loop's own name",
+        "a name benchx uses itself",
     )
     refused("def bench_a(): pass\nbench_a.meters = ['benchx:no-such']\n", "unknown meter 'benchx:no-such'")
     # what is not a meter, or would fail in every worker, is refused at listing, not as an error of every case
@@ -437,3 +437,41 @@ def test_peak_rss_counts_the_result_of_a_batch_once_not_through_the_next_batch_t
     peaks = [o["value"] for o in found[("bench_big", "peak-rss")]["measurement"]["observations"]]
     # the interpreter and one 100 MB result: a copy of the previous result kept through the batch would add 100 MB
     assert len(peaks) == 4 and all(100e6 < peak < 200e6 for peak in peaks), peaks
+
+
+def test_a_worker_that_declares_a_quantity_differently_from_the_listing_is_a_failed_mapping(native_run):
+    # the listing said nfev is a count; a worker that declared it in seconds would have it written as a count
+    native = native_run["native"]
+    (benchmark,) = native["benchmarks"]
+    levels = [native["metadata"], benchmark.get("metadata", {}), *(r["metadata"] for r in benchmark["runs"])]
+    for level in levels:  # pyperf moves a key every run shares to the benchmark's or the file's metadata
+        if "benchx_meters" in level:
+            described = json.loads(level["benchx_meters"])
+            described["quantities"]["nfev"]["unit"] = "s"
+            level["benchx_meters"] = json.dumps(described)
+    (out,) = adapter.translate("bench_result", ["nfev"], native_run, attempted=4)
+    assert out["measurement"]["reason"] == "adapter.mapping-failed"
+    assert "declared nfev" in out["info"]["message"] and "'unit': 's'" in out["info"]["message"]
+
+
+MIXED = textwrap.dedent("""
+    BACKENDS = {"a": {"nfev": lambda result: 1}}
+
+    def bench_b(backend):
+        pass
+    bench_b.params = [["a", "b"]]
+    bench_b.param_names = ["backend"]
+    bench_b.meters = lambda backend: BACKENDS[backend]  # nothing for "b": a KeyError
+""")
+
+
+def test_a_meters_function_that_fails_for_one_combination_refuses_only_a_case_that_selects_it(tmp_path, tree):
+    (tree / "mod.py").write_text(MIXED)
+    env = dict(os.environ)
+    runnable = adapter.locate(tree, "mod.py", env)
+    adapter.list_cases(runnable, r"bench_b\('a'\)", env)  # the good combination alone is listed and declared
+    assert set(runnable["declared"]) == {"nfev"}
+    with pytest.raises(Unsupported, match=r"cannot read the meters of bench_b-1 in mod.py: KeyError: 'b'"):
+        adapter.list_cases(adapter.locate(tree, "mod.py", env), r"bench_b\('b'\)", env)
+    with pytest.raises(Unsupported, match="KeyError: 'b'"):  # both selected: the one that fails refuses
+        adapter.list_cases(adapter.locate(tree, "mod.py", env), "bench_b", env)

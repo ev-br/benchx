@@ -88,25 +88,26 @@ def _items(declared, registry, args):
 
 
 def _check_known(name, declaration, known):
-    """A built-in name with another unit or aggregate than the adapter's is refused."""
-    for key in ("unit", "aggregate"):
+    """A built-in name with another unit, direction or aggregate than the adapter's is refused."""
+    for key in ("unit", "direction", "aggregate"):
         if known and name in known and declaration[key] != {"aggregate": "last", **known[name]}[key]:
             raise TypeError(f"{name!r}: {key} {declaration[key]!r}, the adapter's is {known[name][key]!r}")
 
 
 def offered_quantities(declared, args=(), registry=None, known=BUILT_IN):
     """What the meters a benchmark declares can report, {name: declaration}, read from their `quantities` without
-    building any: the listing runs the benchmark's declaration and nothing else of it. A name declared twice must be
-    declared the same, and a built-in one (`known`) with the unit and aggregate the adapter gives it, as `select`
-    checks."""
+    building any: the listing runs the benchmark's declaration and nothing else of it. A quantity is reported by one meter
+    of a benchmark, and a built-in one (`known`) has the unit, direction and aggregate the adapter gives it, as
+    `select` checks."""
     found = {}
     for meter, _ in _items(declared, REGISTRY if registry is None else registry, args):
         for name, declaration in params._declared(meter).items():
-            if name in params.RESERVED:
-                raise TypeError(f"{name!r} is the loop's own name: no meter reports it")
+            if name in params.RESERVED or name in params.RUNNER_NAMES:
+                raise TypeError(f"{name!r} is a name benchx uses itself: no meter reports it")
             _check_known(name, declaration, known)
-            if found.setdefault(name, declaration) != declaration:
-                raise TypeError(f"{name!r} is declared twice, differently: {found[name]} and {declaration}")
+            if name in found:  # what is offered is what runs: two meters for one quantity would fail every worker
+                raise TypeError(f"{name!r} is reported by two meters of one benchmark")
+            found[name] = declaration
     return found
 
 

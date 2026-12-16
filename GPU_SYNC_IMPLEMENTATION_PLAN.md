@@ -387,8 +387,11 @@ version keeps these, so that adding it touches only the places listed at the end
   (§3.8): that is what an offered quantity a variant did not choose becomes.
 - **The protocol and the provenance are built from the meters that ran** (§3.7, from the
   run's metadata), not from the offer.
-- **The refusal of a quantity reported twice is made on the list given to `select`.** At
-  listing, two offered meters may declare one quantity if the declarations are identical.
+- **The refusal of a quantity reported twice is made on the list given to `select`.** In
+  the first version the offer is what runs, so two meters of one benchmark offering one
+  quantity are refused at listing (they would fail every worker once it is asked for).
+  The follow-up relaxes that: at listing, two offered meters may declare one quantity if
+  the declarations are identical.
 
 What the follow-up adds, and where (read, not run):
 - pytest: a `chosen_meters` attribute on the fixture, read once at the top of `pedantic`

@@ -54,3 +54,8 @@ def test_a_result_with_no_quantity_is_a_time_as_before():
     document = result("wall-time", "s", [0.002])
     del document["measurement"]["quantity"]
     assert bench.row_of(document)["unit"] == "s" and "2 ms" in table(document)[2]
+
+
+def test_a_big_count_keeps_its_digits():
+    assert bench._value(12345, "1") == "12345" and bench._value(123456.0, "1") == "123456"
+    assert bench._value(9999, "1") == "9999" and bench._value(0.5, "1") == "0.5"
