@@ -5,6 +5,7 @@ processes × 2 values with a fixed loop count, so they take about a second each.
 """
 
 import copy
+import inspect
 import json
 import os
 import re
@@ -603,6 +604,28 @@ def test_the_collector_is_off_while_calls_are_timed(tmp, tree):
     (doc,) = run_order(tmp, pyperf_order(tree, "gc-off"), "gc-off")
     assert outcome(doc)["status"] == "success"
     assert doc["coordinates"]["protocol"]["gc"] == "disabled"
+
+
+def test_the_runner_tells_run_case_which_quantities_the_order_asks_for(tmp, tree, monkeypatch):
+    asked = []
+    run_case = adapter.run_case
+
+    def spy(*args, **kwargs):
+        asked.append(kwargs["quantities"])
+        return run_case(*args, **kwargs)
+
+    monkeypatch.setattr(adapter, "run_case", spy)
+    run_order(tmp, pyperf_order(tree, "asked"), "asked")
+    assert asked == [["wall-time"]]
+
+
+@pytest.mark.parametrize("name", ["pyperf", "asv", "pytest-benchmark", "google-benchmark"])
+def test_every_adapters_run_case_takes_quantities_and_defaults_to_wall_time(name):
+    from benchx import adapters
+
+    parameter = inspect.signature(adapters.get(name).run_case).parameters["quantities"]
+    assert parameter.default == ("wall-time",)
+    assert parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
 
 
 def test_the_orders_meter_granularity_call_times_every_call_as_a_batch_of_one(tmp, tree):

@@ -24,8 +24,11 @@ Driving half (harness-adapter.md §5)
                               each subprocess they start is limited to `timeout` seconds
                               (the order's `timeouts.order_s`; None is no limit), and
                               an overrun raises Unsupported (see `run_bounded`)
-    run_case(runnable, case, invocation, env, timeout, native_path) -> the run record;
-                              never raises for harness failures, which become results.
+    run_case(runnable, case, invocation, env, timeout, native_path, quantities=("wall-time",))
+                              -> the run record; `quantities` are the names the order asks
+                              for, so a harness that can leave one out of the run does
+                              (translate still gets them). Never raises for harness
+                              failures, which become results.
                               The record may carry `artifacts`, a list of
                               (kind, media_type, path) the runner records beside
                               stdout, stderr and the native file

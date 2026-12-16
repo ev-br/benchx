@@ -134,8 +134,11 @@ def list_cases(binary, case_filter, env, timeout=None) -> list[str]:
     return note_cases(logger, [line.strip() for line in out.stdout.splitlines() if line.strip()], case_filter)
 
 
-def run_case(binary, case, flags, env, timeout, native_path, env_names=(), harness_verbosity=0) -> dict:
-    """Run one case; never raises for harness failures, which become results."""
+def run_case(
+    binary, case, flags, env, timeout, native_path, env_names=(), harness_verbosity=0, quantities=("wall-time",)
+) -> dict:
+    """Run one case; never raises for harness failures, which become results. Every quantity is in the run
+    whatever `quantities` says; `translate` returns the asked ones."""
     args = [
         str(binary),
         f"--benchmark_filter=^{re.escape(case)}$",

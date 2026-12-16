@@ -429,10 +429,20 @@ def run_driver(
     }
 
 
-def run_case(runnable, case, invocation, env, timeout, native_path, env_names=None, harness_verbosity=0) -> dict:
+def run_case(
+    runnable,
+    case,
+    invocation,
+    env,
+    timeout,
+    native_path,
+    env_names=None,
+    harness_verbosity=0,
+    quantities=("wall-time",),
+) -> dict:
     """Run one case; never raises for harness failures, which become results. `invocation` is `protocol`'s.
     A `harness_verbosity` above 0 asks pyperf for `--verbose`: its workers then print a line after every
-    value they measure."""
+    value they measure. `quantities` are the names the order asks for (the loop's meters are chosen by them)."""
     flags = invocation["flags"]
     if env_names is None:
         env_names = snapshot.env_allowlist(env, ENV_ALLOWLIST)

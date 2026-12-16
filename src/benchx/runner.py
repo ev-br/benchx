@@ -484,6 +484,7 @@ def run(order_path, out_dir, allow_collectors=False) -> dict:
                 order["timeouts"]["case_s"],
                 native_path,
                 env_names=env_names,
+                quantities=order["quantities"],
                 **({"harness_verbosity": harness_verbosity} if harness_verbosity else {}),
             )
             duration = time.monotonic() - clock

@@ -197,7 +197,17 @@ sys.exit(status)
 """
 
 
-def run_case(runnable, case, invocation, env, timeout, native_path, env_names=None, harness_verbosity=0) -> dict:
+def run_case(
+    runnable,
+    case,
+    invocation,
+    env,
+    timeout,
+    native_path,
+    env_names=None,
+    harness_verbosity=0,
+    quantities=("wall-time",),
+) -> dict:
     """One pyperf run for the case, from the target; never raises for harness failures, which become results.
     `invocation` is `protocol`'s."""
     return pyperf.run_driver(

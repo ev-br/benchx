@@ -470,7 +470,17 @@ finally:
 """
 
 
-def run_case(runnable, case, invocation, env, timeout, native_path, env_names=None, harness_verbosity=0) -> dict:
+def run_case(
+    runnable,
+    case,
+    invocation,
+    env,
+    timeout,
+    native_path,
+    env_names=None,
+    harness_verbosity=0,
+    quantities=("wall-time",),
+) -> dict:
     """One pyperf run for the case; never raises for harness failures, which become results."""
     if env_names is None:
         env_names = snapshot.env_allowlist(env, ENV_ALLOWLIST)
