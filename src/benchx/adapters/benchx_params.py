@@ -130,6 +130,10 @@ def _declared(meter) -> dict:
     string), a direction is lower-is-better, an aggregate is the last call's."""
     out = {}
     for name, declaration in getattr(meter, "quantities", {}).items():
+        if not isinstance(name, str) or not name or any(c.isspace() or c == "," for c in name):
+            raise TypeError(
+                f"{name!r}: a quantity name is a word, without spaces or commas (`--quantity` splits on them)"
+            )
         if not isinstance(declaration.get("unit"), str) or not declaration["unit"]:
             raise TypeError(f"{name!r}: a quantity needs a unit, a string")
         out[name] = {"direction": "lower-is-better", "aggregate": "last", **declaration}
@@ -268,6 +272,7 @@ def _per_call(batch, before=None):
     """`loops` batches of one, combined by each quantity's `aggregate`: "sum", "max" or "last"."""
 
     def run(loops):
+        run.last = None  # what the previous batch returned is not held while this one is measured
         total, parts, errors = 0.0, {}, {}
         for _ in range(loops):
             if before is not None:

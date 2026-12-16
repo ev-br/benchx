@@ -274,8 +274,9 @@ class Fixture:
 
         def time_func(loops):
             time_func.last = None  # what the previous batch returned is not held while this one is measured
-            total, started, parts, errors = 0.0, time.perf_counter(), {}, {}
+            total, started, parts, errors, last = 0.0, time.perf_counter(), {}, {}, None
             for _ in range(loops):
+                last = None  # nor the previous call's: its loop is a cycle, freed only when the collector runs
                 made = setup() if setup is not None else None
                 if made and (args or kwargs):  # as pytest-benchmark does
                     raise TypeError("Can't use `args` or `kwargs` if `setup` returns the arguments.")
@@ -285,9 +286,10 @@ class Fixture:
                 )
                 total += timed(1)  # not around setup and teardown
                 params_.combine(parts, errors, timed)  # every call is a batch of one: combined by each aggregate
+                last, timed.last = timed.last, None
                 if teardown is not None:
                     teardown(*call_args, **call_kwargs)
-            time_func.last, time_func.parts, time_func.errors = timed.last, params_.kept(parts, errors), errors
+            time_func.last, time_func.parts, time_func.errors = last, params_.kept(parts, errors), errors
             return time.perf_counter() - started if calibrating else total
 
         time_func.last, time_func.parts, time_func.errors = None, {}, {}

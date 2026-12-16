@@ -523,3 +523,31 @@ def test_a_recorded_loop_does_not_hold_what_a_batch_returned_through_the_next_on
             run(2)
         assert held == [0, 0, 0], held  # no earlier result is alive when a batch begins, recorded or not
     assert run.last is not None  # but the last one is there when asked, as pytest-benchmark returns it
+
+
+@pytest.mark.parametrize("name", ["num evals", "a,b", "", " lead", "tab\tbed"])
+def test_a_quantity_name_that_could_never_be_asked_for_is_refused(name):
+    class M:
+        quantities = {name: {"unit": "1"}}
+
+        def read(self, state, value):
+            return {name: 1}
+
+    with pytest.raises(TypeError, match="a word, without spaces or commas"):
+        meters.offered_quantities([M()])
+    with pytest.raises(TypeError, match="a word, without spaces or commas"):
+        params.timed_loop(lambda: None, meters=[M()])
+
+
+@pytest.mark.parametrize("spec", [3, [lambda r: 1, "By"], "nfev", None])
+def test_a_dict_meter_whose_spec_is_not_a_function_or_a_function_and_unit_is_refused_at_listing(spec):
+    with pytest.raises(TypeError, match="give a function of the result, or \\(function, unit\\)"):
+        meters.offered_quantities({"nfev": spec})
+    meters.offered_quantities({"nfev": lambda r: 1, "mem": (lambda r: 1, "By")})  # the documented forms are fine
+
+
+def test_a_function_of_the_parameters_with_nothing_for_a_variant_gives_no_meters_as_none_does():
+    declared = lambda backend: {"nfev": lambda r: 1} if backend == "torch" else None  # noqa: E731
+    assert meters.offered_quantities(declared, ("numpy",)) == {}
+    assert meters.select(declared, set(), args=("numpy",)) == []
+    assert set(meters.offered_quantities(declared, ("torch",))) == {"nfev"}

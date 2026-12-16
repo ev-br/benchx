@@ -9,6 +9,7 @@ import textwrap
 import pytest
 
 from benchx import cli
+from benchx.adapters import benchx_meters as meters
 
 SUITE = textwrap.dedent("""
     import time
@@ -234,3 +235,21 @@ def test_a_function_of_the_parameters_gets_them_in_the_order_of_the_tests_argume
     assert by_case[("'numpy'", "1")]["reason"] == "harness.not-applicable"
     assert {o["value"] for o in by_case[("'torch'", "2")]["observations"]} == {2}  # n was the number given
     assert {o["value"] for o in by_case[("'torch'", "1")]["observations"]} == {1}
+
+
+BIG = textwrap.dedent("""
+    def test_pedantic_big(benchmark):
+        benchmark.pedantic(lambda: b"x" * 100_000_000, setup=lambda: ((), {}))
+""")
+
+
+@pytest.mark.skipif(meters.PeakRss.make() is None, reason="needs a Linux that lets the peak-RSS mark be reset")
+def test_pedantic_with_a_setup_does_not_add_a_result_to_the_peak_memory_for_every_call(suite):
+    (suite / "benchmarks" / "test_big.py").write_text(BIG)
+    found = measure(suite, "test_big", ["wall-time", "peak-rss"])
+    peaks = [
+        o["value"]
+        for o in found[("benchmarks/test_big.py::test_pedantic_big", "{}", "peak-rss")]["measurement"]["observations"]
+    ]
+    # the interpreter and one 100 MB result; a loop per call that keeps its result adds 100 MB for every call
+    assert len(peaks) == 4 and all(100e6 < peak < 200e6 for peak in peaks), peaks

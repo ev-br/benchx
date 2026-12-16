@@ -36,7 +36,7 @@ def test_a_run_of_several_quantities_says_which_each_row_is_and_writes_each_in_i
     rows = {line.split()[1]: line for line in lines[2:]}
     assert " 2 ms " in rows["wall-time"] and " ms " in rows["wall-time"]
     assert rows["nfev"].split()[2:5] == ["50", "50", "±"]  # a count has no unit to write, and no "s"
-    assert "1 MBy" in rows["traced-peak"] and "50 s" not in rows["traced-peak"]
+    assert "976.6 KiB" in rows["traced-peak"] and "50 s" not in rows["traced-peak"]  # as the dashboard writes bytes
     assert "251 W" in rows["gpu-power"]  # a unit the table does not know is written after the number
 
 

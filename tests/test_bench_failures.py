@@ -161,3 +161,16 @@ def test_without_a_traceback_the_first_line_said_is_the_message():
 
     assert pyperf._failure_message("Killed\n") == "Killed"
     assert pyperf._failure_message(WARNING) == WARNING.splitlines()[0]  # nothing better was said
+
+
+def test_a_case_that_failed_in_every_quantity_is_one_case_not_one_per_quantity():
+    quantities = ("wall-time", "cpu-time", "nfev", "peak-rss")
+    rows = rows_of(*(_in(result(), q) for q in quantities))
+    assert bench.failures(rows) == "\nnot measured (1)\n  bench_boom: ValueError: boom"
+    two = rows_of(*(_in(result(name=n), q) for n in ("bench_a", "bench_b") for q in quantities))
+    assert bench.failures(two) == "\nnot measured (2)\n  ValueError: boom (2 cases: bench_a, bench_b)"
+
+
+def _in(document, quantity):
+    document["measurement"]["quantity"] = {"name": quantity, "unit": "s"}
+    return document

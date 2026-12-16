@@ -260,7 +260,8 @@ def change_table(doc, units, info, *, all_rows=False) -> str:
                 ratio,
                 noise,
                 _verdict(verdict_unit),
-                _label(unit["workload"]),
+                _label(unit["workload"])
+                + ("" if unit["quantity"]["name"] == "wall-time" else f" ({unit['quantity']['name']})"),
             ]
         )
     logger.info(

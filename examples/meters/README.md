@@ -102,7 +102,7 @@ $ bx bench bench_meters.py bench_allocate --quantity wall-time,traced-peak
 case            quantity     median    mean ± sd            min .. max            n  status
 --------------  -----------  --------  -------------------  --------------------  -  -------
 bench_allocate  wall-time    11.18 us  11.18 us ± 9.761 ns  11.16 us .. 11.19 us  4  success
-bench_allocate  traced-peak  1 MBy     1 MBy ± 0 By         1 MBy .. 1 MBy        4  success
+bench_allocate  traced-peak  976.6 KiB  976.6 KiB ± 0 B     976.6 KiB .. 976.6 KiB  4  success
 ```
 
 ## Asking for a quantity a function does not report

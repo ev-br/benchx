@@ -67,6 +67,8 @@ def _items(declared, registry, args):
         declared = []
     elif callable(declared) and not any(hasattr(declared, hook) for hook in params.HOOKS):
         declared = declared(*args)
+        if declared is None:  # a function of the parameters that has nothing for this variant
+            declared = []
     if not isinstance(declared, (list, tuple)):
         declared = [declared]
     items = []
@@ -150,6 +152,8 @@ class FromResult:
     benchx_name = PREFIX + "result-function"
 
     def __init__(self, name, func, unit="1", direction="lower-is-better"):
+        if not callable(func):
+            raise TypeError(f"{name!r}: give a function of the result, or (function, unit); got {func!r}")
         self.name, self.func = name, func
         self.quantities = {name: {"unit": unit, "direction": direction, "aggregate": "last"}}
         self.version = params.source_version(func)  # a change to the function is visible in the result

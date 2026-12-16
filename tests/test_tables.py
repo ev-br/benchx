@@ -1,5 +1,7 @@
 """`bx compare --tables`: the asv-style tables (TABLES_PLAN.md), on hand-built results and through the CLI."""
 
+import json
+
 import pytest
 
 from benchx import cli, compare, tables
@@ -330,3 +332,17 @@ def test_two_dirty_sides_of_one_commit_are_told_apart_by_their_trees():
     assert "Before [cccccccc tree aaaaaaaa (dirty)]" in shown and "After [cccccccc tree bbbbbbbb (dirty)]" in shown
     assert "For local/host commit cccccccc tree aaaaaaaa [dirty tree] (5 rounds):" in shown
     assert "For local/host commit cccccccc tree bbbbbbbb [dirty tree] (5 rounds):" in shown
+
+
+def test_a_quantity_other_than_the_wall_time_is_named_in_its_row_of_the_change_table():
+    docs = make()
+    extra = []
+    for d in docs:
+        if d["coordinates"]["workload"]["name"] == PLAIN:
+            copy = json.loads(json.dumps(d))
+            copy["measurement"]["quantity"] = {"name": "nfev", "unit": "1", "direction": "lower-is-better"}
+            copy["ingest_key"] = d["ingest_key"].replace("wall-time", "nfev")
+            extra.append(copy)
+    shown = tables.render(evaluate([*docs, *extra]), [*docs, *extra]).split("\n")
+    rows = [line for line in shown if line.startswith("| +") and PLAIN in line]
+    assert len(rows) == 2 and sorted(line.split("|")[-2].strip() for line in rows) == [PLAIN, f"{PLAIN} (nfev)"]

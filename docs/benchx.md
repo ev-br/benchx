@@ -227,7 +227,10 @@ the times up. Each call then costs two clock readings more, which short function
 `protocol.meter_granularity` records it only when it is `"call"`, so results measured as before
 keep their series. An asv benchmark with a `setup` method (`setup_scope` `"call"`) and a
 pytest-benchmark `pedantic(setup=…)` already time every call by itself. google-benchmark
-refuses the setting.
+refuses the setting. With meters, `"call"` also runs each meter's `begin` and `read` for every call,
+outside the clock but not outside the run, and pyperf sizes its batches by the clock alone: a function
+of 160 ns with `peak-rss` (about 40 µs a call) took 60 s, the case timeout, where it took 13 s without
+the meter. Use it for functions that take much longer than the meters do.
 
 **More quantities than wall-time (pyperf, asv, pytest-benchmark).** `--quantity wall-time,cpu-time,nfev`
 (or `adapter.quantities`) collects more in the same run, one result per quantity, paired with the

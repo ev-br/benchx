@@ -344,7 +344,9 @@ computes d = contender / baseline − 1 from each side's estimate.
   unit in ten (#126).
 - **Indeterminate:** `insufficient-rounds` below `min_rounds` pairs, and never with
   fewer than two since the noise needs a spread; `zero-baseline` when a baseline
-  estimate is zero; `deterministic-deferred` for a quantity declared deterministic.
+  estimate is zero; `negative-baseline` when one is below zero (a relative change
+  reads the wrong way round, and a meter may report a quantity that is negative);
+  `deterministic-deferred` for a quantity declared deterministic.
 
 Exact equality would be the natural rule for a deterministic quantity (schema
 §4.4), which needs no noise estimate. No quantity of the implementation is

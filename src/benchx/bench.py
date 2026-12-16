@@ -127,8 +127,8 @@ def _time(seconds) -> str:
 
 
 def _value(number, unit) -> str:
-    """A number of the table in its quantity's unit: seconds scaled (`_time`), bytes scaled by thousands, a count
-    (unit `1`) as it is, any other unit written after the number."""
+    """A number of the table in its quantity's unit: seconds scaled (`_time`), bytes by powers of 1024 as the dashboard
+    writes them, a count (unit `1`) as it is, any other unit written after the number."""
     if number is None:
         return "-"
     if unit == "s":
@@ -136,9 +136,10 @@ def _value(number, unit) -> str:
     if unit == "1":
         return f"{number:.4g}"
     if unit == "By":
-        for scale, name in ((1e9, "GBy"), (1e6, "MBy"), (1e3, "kBy")):
+        for scale, name in ((1024**3, "GiB"), (1024**2, "MiB"), (1024, "KiB")):
             if abs(number) >= scale:
                 return f"{number / scale:.4g} {name}"
+        return f"{number:.4g} B"
     return f"{number:.4g} {unit}"
 
 
@@ -182,9 +183,9 @@ def failures(rows, names=3) -> str:
     cases with the same message as one line, `message (K cases: a, b, c, …)`. Empty when none has a message
     (the status column is then all there is). A row's message is one line already (`projection.said`)."""
     said_by = {}
-    for row in rows:
-        if row.get("message"):
-            said_by.setdefault(row["message"], []).append(row["case"])
+    for row in rows:  # a case that failed in several quantities has one row each, and is one case
+        if row.get("message") and row["case"] not in said_by.setdefault(row["message"], []):
+            said_by[row["message"]].append(row["case"])
     if not said_by:
         return ""
     lines = [
@@ -193,4 +194,4 @@ def failures(rows, names=3) -> str:
         else f"  {cases[0]}: {message}"
         for message, cases in said_by.items()
     ]
-    return "\n".join(["", f"not measured ({sum(len(c) for c in said_by.values())})", *lines])
+    return "\n".join(["", f"not measured ({len({case for cases in said_by.values() for case in cases})})", *lines])

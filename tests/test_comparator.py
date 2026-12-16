@@ -156,6 +156,14 @@ def test_one_pair_has_no_noise_whatever_min_rounds_says(min_rounds):
     assert unit["details"]["rounds"] == 1 and "noise" not in unit["details"]
 
 
+def test_a_baseline_below_zero_has_no_relative_change_and_is_not_called_a_regression():
+    """c / b - 1 is +60% for a quantity that went from -5 to -8, which is a decrease."""
+    unit = evaluate(run(rounds=3, base_values=(-5.0, -5.0, -6.0), ratio=1.6))["units"][0]
+    assert (unit["verdict"], unit["reason"]) == ("indeterminate", "negative-baseline")
+    zero = evaluate(run(rounds=3, base_values=(0.0, 0.0, 0.0)))["units"][0]
+    assert (zero["verdict"], zero["reason"]) == ("indeterminate", "zero-baseline")
+
+
 def test_no_pair_at_all_is_indeterminate_too():
     """Every head attempt failed, so no round pairs, and the reason says the head was not measured; `min_rounds=0` must not reach the mean of nothing."""
     docs = run()

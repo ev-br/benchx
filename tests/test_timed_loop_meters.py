@@ -512,3 +512,32 @@ def test_what_is_not_a_meter_or_would_fail_in_every_worker_is_refused(meter, mes
         params.check_meter(meter)
     with pytest.raises(TypeError, match=message):
         params.timed_loop(lambda: None, meters=[meter])
+
+
+def test_a_per_call_loop_does_not_hold_the_previous_batchs_result_while_the_next_is_measured():
+    import weakref
+
+    refs, alive = [], []
+
+    class Big:
+        pass
+
+    def func():
+        big = Big()
+        refs.append(weakref.ref(big))
+        return big
+
+    class Probe:
+        quantities = {"alive": {"unit": "1", "aggregate": "last"}}
+
+        def begin(self):
+            alive.append(sum(1 for ref in refs if ref() is not None))
+
+        def read(self, state, value):
+            return {"alive": 0}
+
+    run = params.timed_loop(func, meters=[Probe()], per_call=True)
+    for _ in range(3):
+        run(2)
+    assert alive == [0, 0, 0, 0, 0, 0], alive  # no earlier result is alive at the start of any call
+    assert run.last is not None  # the last one is there when asked

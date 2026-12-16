@@ -2,6 +2,8 @@
 
 import datetime as dt
 import json
+import shutil
+import subprocess
 import sys
 import threading
 import urllib.request
@@ -1134,3 +1136,21 @@ def test_http_server_supports_byte_ranges(tmp):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the dashboard's script")
+@pytest.mark.parametrize(
+    "value, unit, expected",
+    [
+        (150, "1", "150"),  # a count has no unit to write
+        (3 * 1024**2, "By", "3.00 MiB"),
+        (3 * 1024**2, "B", "3.00 MiB"),  # what the dashboard already did for `B`
+        (2.5e-3, "s", "2.50 ms"),
+    ],
+)
+def test_the_dashboard_writes_a_count_and_bytes_in_their_units(value, unit, expected):
+    source = (Path(views.__file__).parent / "static" / "app.js").read_text()
+    functions = source[source.index("const UNITS") : source.index("function fmtPct")]
+    script = f"{functions}\nconsole.log(fmtValue({value!r}, {unit!r}));"
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == expected

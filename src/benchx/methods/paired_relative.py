@@ -150,6 +150,8 @@ class PairedRelative(Method):
             return indeterminate("insufficient-rounds")
         if any(b == 0 for b, _ in estimates):
             return indeterminate("zero-baseline")
+        if any(b < 0 for b, _ in estimates):  # a relative change of a quantity below zero reads the wrong way round
+            return indeterminate("negative-baseline")
         differences = [c / b - 1 for b, c in estimates]
         effect = statistics.fmean(differences)
         noise = statistics.stdev(differences) / math.sqrt(len(differences))

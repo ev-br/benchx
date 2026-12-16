@@ -199,6 +199,8 @@ async function loadCommit(sha) {
 const UNITS = {
   s: [["ns", 1e-9], ["µs", 1e-6], ["ms", 1e-3], ["s", 1]],
   B: [["B", 1], ["KiB", 1024], ["MiB", 1024 ** 2], ["GiB", 1024 ** 3]],
+  By: [["B", 1], ["KiB", 1024], ["MiB", 1024 ** 2], ["GiB", 1024 ** 3]],
+  1: [["", 1]], // a count has no unit to write
   "B/s": [["B/s", 1], ["KB/s", 1e3], ["MB/s", 1e6], ["GB/s", 1e9], ["TB/s", 1e12]],
   "By/s": [["B/s", 1], ["KB/s", 1e3], ["MB/s", 1e6], ["GB/s", 1e9], ["TB/s", 1e12]],
   "1/s": [["/s", 1], ["k/s", 1e3], ["M/s", 1e6], ["G/s", 1e9]],
