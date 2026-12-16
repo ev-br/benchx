@@ -97,10 +97,13 @@ def summarize(files) -> list[dict]:
 def row_of(document: dict) -> dict:
     """The table row of one result document."""
     measurement = document["measurement"]
+    quantity = measurement.get("quantity", {})
     # An observation is a number, or an object carrying one with its metadata (pyperf's).
     values = [o["value"] if isinstance(o, dict) else o for o in measurement.get("observations", [])]
     return {
         "case": workload_label(declared_workload(document)),
+        "quantity": quantity.get("name"),
+        "unit": quantity.get("unit", "s"),
         "status": measurement["status"] + (f" ({measurement['reason']})" if measurement.get("reason") else ""),
         "n": len(values),
         "median": statistics.median(values) if values else None,
@@ -123,16 +126,39 @@ def _time(seconds) -> str:
     return f"{seconds / 1e-9:.4g} ns"
 
 
+def _value(number, unit) -> str:
+    """A number of the table in its quantity's unit: seconds scaled (`_time`), bytes scaled by thousands, a count
+    (unit `1`) as it is, any other unit written after the number."""
+    if number is None:
+        return "-"
+    if unit == "s":
+        return _time(number)
+    if unit == "1":
+        return f"{number:.4g}"
+    if unit == "By":
+        for scale, name in ((1e9, "GBy"), (1e6, "MBy"), (1e3, "kBy")):
+            if abs(number) >= scale:
+                return f"{number / scale:.4g} {name}"
+    return f"{number:.4g} {unit}"
+
+
 def render(rows, leading=()) -> str:
-    """The table; `leading` names row keys to show as columns before the case."""
-    header = (*leading, "case", "median", "mean ± sd", "min .. max", "n", "status")
+    """The table; `leading` names row keys to show as columns before the case. A run of more than one quantity has
+    a column that says which, and every number is in its quantity's unit."""
+    several = len({r["quantity"] for r in rows if r.get("quantity")}) > 1
+    header = (*leading, "case", *(("quantity",) if several else ()), "median", "mean ± sd", "min .. max", "n", "status")
     body = [
         (
             *(str(r[key]) for key in leading),
             r["case"],
-            _time(r["median"]),
-            f"{_time(r['mean'])} ± {_time(r['stdev'])}" if r["mean"] is not None else "-",
-            f"{_time(r['min'])} .. {_time(r['max'])}" if r["min"] is not None else "-",
+            *((r.get("quantity") or "",) if several else ()),
+            _value(r["median"], r.get("unit", "s")),
+            f"{_value(r['mean'], r.get('unit', 's'))} ± {_value(r['stdev'], r.get('unit', 's'))}"
+            if r["mean"] is not None
+            else "-",
+            f"{_value(r['min'], r.get('unit', 's'))} .. {_value(r['max'], r.get('unit', 's'))}"
+            if r["min"] is not None
+            else "-",
             str(r["n"]),
             r["status"] + (f"  [{', '.join(r['warnings'])}]" if r["warnings"] else ""),
         )
