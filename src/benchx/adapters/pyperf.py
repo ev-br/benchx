@@ -657,11 +657,32 @@ def repetition_levels(applied: dict, run: dict, case: str) -> list[dict]:
     return levels
 
 
+def _descriptions(native: dict | None, case: str) -> list[dict]:
+    """What each measured run of the case says about its meters (`benchx_meters.description`, set by the worker
+    before any batch): {} for a run that set none, which had nothing to describe."""
+    benchmark = _benchmark(native, case)
+    runs = _runs(native, benchmark) if benchmark else []
+    return [json.loads(md["benchx_meters"]) if "benchx_meters" in md else {} for r, md in runs if r.get("values")]
+
+
+def _waiting(description: dict) -> list[dict]:
+    """The meters of a description that change what wall-time means, as the protocol says them: the class and the
+    meter's own `protocol` dict, not its version (a change to a meter's code is provenance, not a new series)."""
+    meters = description.get("meters", [])
+    return [{k: v for k, v in meters[i].items() if k != "version"} for i in description.get("waiting", [])]
+
+
 def case_protocol(applied: dict, run: dict, case: str) -> dict:
-    """One case's protocol: the order's, and the version of the benchmark function when there is one
-    (`benchx_params.source_version`), so that sides that ran different code do not agree."""
-    version = run.get("benchmark_version")
-    return {**applied, "pyperf": {"benchmark_version": version}} if version else applied
+    """One case's protocol: the order's, the version of the benchmark function when there is one
+    (`benchx_params.source_version`), so that sides that ran different code do not agree, and the meters that wait,
+    so that a wall time measured after a device sync is not compared with one measured without. A meter that only
+    reads (a number from the result, memory) is not in it: asking for it must not change the series of wall times."""
+    own = {}
+    if version := run.get("benchmark_version"):
+        own["benchmark_version"] = version
+    if waiting := next((w for d in _descriptions(run["native"], case) if (w := _waiting(d))), []):
+        own["meters"] = waiting
+    return {**applied, "pyperf": own} if own else applied
 
 
 def harness(info: dict) -> dict:
@@ -719,9 +740,8 @@ def _extra(name: str, measured: list, run: dict, walls: list) -> tuple[dict, lis
     def failed(message):
         return {"status": "error", "reason": "adapter.mapping-failed"}, [], {"message": message}
 
-    described = [
-        json.loads(md["benchx_meters"]).get("quantities", {}) if "benchx_meters" in md else {} for _, md in measured
-    ]
+    descriptions = [json.loads(md["benchx_meters"]) if "benchx_meters" in md else {} for _, md in measured]
+    described = [d.get("quantities", {}) for d in descriptions]
     if not any(name in found for found in described):
         return (
             {"status": "skipped", "reason": "harness.not-applicable"},
@@ -759,11 +779,14 @@ def _extra(name: str, measured: list, run: dict, walls: list) -> tuple[dict, lis
             else:
                 return failed(f"worker {pid}: a batch has neither {name} nor an error for it")
             ordinal += 1
+    info = {}
+    if (index := descriptions[0].get("reported_by", {}).get(name)) is not None:  # cpu-time has no meter
+        info["meter"] = descriptions[0]["meters"][index]  # the producer, with its version
     if errors and not observations:
-        return {"status": "error", "reason": "harness.error"}, [], {"message": errors[0]}
+        return {"status": "error", "reason": "harness.error"}, [], {**info, "message": errors[0]}
     if errors:
-        return {"status": "partial", "reason": "harness.partial"}, observations, {"message": errors[0]}
-    return {"status": "success"}, observations, {}
+        return {"status": "partial", "reason": "harness.partial"}, observations, {**info, "message": errors[0]}
+    return {"status": "success"}, observations, info
 
 
 def translate(case: str, quantities: list[str], run: dict, attempted: int) -> list[dict]:
@@ -783,6 +806,7 @@ def translate(case: str, quantities: list[str], run: dict, attempted: int) -> li
         for value in r["values"]:
             walls.append({"value": value, "ordinal": len(walls), "group": str(index)})
     units = {md.get("unit") for _, md in measured}
+    waiting = {json.dumps(_waiting(d), sort_keys=True) for d in _descriptions(native, case)}
     outputs = []
     for name in quantities:
         quantity = _quantity(name, run)
@@ -797,6 +821,9 @@ def translate(case: str, quantities: list[str], run: dict, attempted: int) -> li
         elif units != {"second"}:
             measurement = {"status": "error", "reason": "adapter.mapping-failed"}
             info["message"] = f"unit {sorted(map(str, units))} is not 'second'; only wall-time is mapped"
+        elif len(waiting) > 1:  # not one series of wall times: the protocol says which meters wait
+            measurement = {"status": "error", "reason": "adapter.mapping-failed"}
+            info["message"] = "the workers had different meters that wait, so their wall times are not one series"
         else:
             if name == "wall-time":
                 measurement, found = {"status": "success"}, {}

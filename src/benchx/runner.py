@@ -671,9 +671,13 @@ def run(order_path, out_dir, allow_collectors=False) -> dict:
             )
             if "setup-per-call-unbatched" in case_warnings:
                 observations = next(
-                    (d["measurement"]["observations"] for _, _, d in results if d["measurement"].get("observations")),
+                    (
+                        d["measurement"]["observations"]
+                        for _, _, d in results
+                        if d["measurement"].get("observations") and d["measurement"]["quantity"]["unit"] == "s"
+                    ),
                     None,
-                )
+                )  # a request may start with a count (nfev): only seconds are printed as seconds
                 values = [
                     o["value"] if isinstance(o, dict) else o for o in observations or []
                 ]  # as the comparator reads them

@@ -127,7 +127,9 @@ def test_a_worker_keeps_the_asked_quantities_of_every_batch_beside_the_numbers_p
         assert set(described["quantities"]) == {"cpu-time", "nfev"}
         assert described["quantities"]["nfev"] == {"unit": "1", "direction": "lower-is-better", "aggregate": "last"}
         assert described["quantities"]["cpu-time"] == {"unit": "s", "direction": "lower-is-better", "aggregate": "sum"}
-        assert described["meters"] == [{"class": "benchx:result-function"}]
+        (meter,) = described["meters"]
+        assert meter["class"] == "benchx:result-function" and "version" in meter
+        assert described["waiting"] == [] and described["reported_by"] == {"nfev": 0}
 
 
 def test_the_workers_files_are_merged_into_one_artifact_and_the_scratch_files_are_gone(tmp_path, tree):
@@ -365,3 +367,49 @@ def test_the_listing_refuses_what_would_fail_in_every_worker(tmp_path, tree):
         "the loop's own name",
     )
     refused("def bench_a(): pass\nbench_a.meters = ['benchx:no-such']\n", "unknown meter 'benchx:no-such'")
+
+
+# --- protocol and provenance
+
+
+def test_asking_for_a_quantity_that_only_reads_does_not_change_the_protocol_of_the_wall_times(tmp_path, tree):
+    alone = measure(tmp_path, tree, ["wall-time"], "^bench_result$", name="alone")
+    with_nfev = measure(tmp_path, tree, ["wall-time", "cpu-time", "nfev"], "^bench_result$", name="with")
+    protocols = [d["coordinates"]["protocol"] for d in (alone[("bench_result", "wall-time")], *with_nfev.values())]
+    assert all(p == protocols[0] for p in protocols)  # one series, whatever else was asked
+    assert "meters" not in protocols[0].get("pyperf", {})  # a number from the result changes no wall time
+
+
+def test_a_meter_that_waits_is_in_the_protocol_without_its_version_and_not_in_the_one_that_does_not(tmp_path, tree):
+    found = measure(tmp_path, tree, ["wall-time"], "^bench_(waited|plain)$")
+    waited = found[("bench_waited", "wall-time")]["coordinates"]["protocol"]["pyperf"]
+    (waiter,) = waited["meters"]
+    assert waiter["class"].endswith("Waiter") and waiter["synchronization"] == "none, a test"
+    assert "version" not in waiter  # a change to a meter's code is provenance, not a new series
+    assert "meters" not in found[("bench_plain", "wall-time")]["coordinates"]["protocol"].get("pyperf", {})
+
+
+def test_the_meter_that_produced_a_quantity_is_in_that_results_provenance_with_its_version(tmp_path, tree):
+    found = measure(tmp_path, tree, ["wall-time", "cpu-time", "nfev"], "^bench_result$")
+    meter = found[("bench_result", "nfev")]["provenance"]["info"]["meter"]
+    assert meter["class"] == "benchx:result-function" and meter["version"]
+    assert "meter" not in found[("bench_result", "cpu-time")]["provenance"]["info"]  # the loop's own reading
+    assert "meter" not in found[("bench_result", "wall-time")]["provenance"]["info"]
+
+
+def test_workers_whose_meters_that_wait_differ_do_not_make_one_series(native_run):
+    runs = runs_of(native_run, "bench_result")
+    described = json.loads(runs[0][1]["benchx_meters"])
+    described["meters"].append({"class": "benchx:torch-wait", "synchronization": "device"})
+    described["waiting"] = [len(described["meters"]) - 1]
+    first = native_run["native"]["benchmarks"][0]["runs"][next(i for i, (r, _) in enumerate(runs) if r.get("values"))]
+    first["metadata"]["benchx_meters"] = json.dumps(described)
+    for out in adapter.translate("bench_result", ["wall-time", "nfev"], native_run, attempted=4):
+        assert out["measurement"]["reason"] == "adapter.mapping-failed"
+        assert "different meters that wait" in out["info"]["message"]
+
+
+def test_a_change_to_a_meters_version_leaves_the_waiting_meters_of_the_protocol_as_they_were():
+    described = {"meters": [{"class": "m.W", "synchronization": "device", "version": "a"}], "waiting": [0]}
+    changed = {"meters": [{"class": "m.W", "synchronization": "device", "version": "b"}], "waiting": [0]}
+    assert adapter._waiting(described) == adapter._waiting(changed) == [{"class": "m.W", "synchronization": "device"}]

@@ -151,6 +151,7 @@ class FromResult:
     def __init__(self, name, func, unit="1", direction="lower-is-better"):
         self.name, self.func = name, func
         self.quantities = {name: {"unit": unit, "direction": direction, "aggregate": "last"}}
+        self.version = params.source_version(func)  # a change to the function is visible in the result
 
     def read(self, state, value):
         return {self.name: self.func(value)}
@@ -416,17 +417,38 @@ def worker_loop(runner, func, args=(), *, offered=None, want=(), keep_gc=False, 
 
 def describe(meter) -> dict:
     """What a result must say about a meter, so that a series measured with one is not the series without: the meter's
-    `benchx:` name for the ones benchx defines (the same wherever the module was loaded from), else its class, and its
-    `protocol` dict."""
+    `benchx:` name for the ones benchx defines (the same wherever the module was loaded from), else its class, its
+    `protocol` dict, and its `version`: the one it declares, else, for a meter that is not benchx's, a hash of its
+    class's source, so that a change to it is visible."""
     kind = type(meter)
-    name = getattr(meter, "benchx_name", None) or f"{kind.__module__}.{kind.__qualname__}"
-    return {"class": name, **getattr(meter, "protocol", {})}
+    name = getattr(meter, "benchx_name", None)
+    version = getattr(meter, "version", None)
+    if version is None and name is None:
+        version = params.source_version(kind)
+    return {
+        "class": name or f"{kind.__module__}.{kind.__qualname__}",
+        **getattr(meter, "protocol", {}),
+        **({} if version is None else {"version": str(version)}),
+    }
+
+
+def _waits(meter) -> bool:
+    """Whether a meter changes what wall-time means: it blocks until the work is done (a `wait`), or it reports
+    nothing, which is what a meter that only waits is."""
+    return callable(getattr(meter, "wait", None)) or not getattr(meter, "quantities", {})
 
 
 def description(run) -> dict:
-    """The meters and the declaration of each quantity they report: what the driver puts in the worker's metadata,
-    before any batch runs, so that pyperf keeps it with the run whatever happens at exit."""
-    return {"meters": [describe(m) for m in run.meters], "quantities": run.units}
+    """The meters, which of them wait (by position: they are what a series of wall times depends on), which meter
+    reports each quantity, and the declaration of each quantity: what the driver puts in the worker's metadata,
+    before any batch runs, so that pyperf keeps it with the run whatever happens at exit. `cpu-time`, the loop's own,
+    has no meter."""
+    return {
+        "meters": [describe(m) for m in run.meters],
+        "waiting": [i for i, m in enumerate(run.meters) if _waits(m)],
+        "reported_by": {name: i for i, m in enumerate(run.meters) for name in getattr(m, "quantities", {})},
+        "quantities": run.units,
+    }
 
 
 def record(run, directory):

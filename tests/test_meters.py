@@ -427,18 +427,52 @@ def test_describe_names_the_meters_benchx_defines_the_same_wherever_the_module_w
         "class": "benchx:torch-wait",
         "synchronization": "device",
     }
-    assert meters.describe(meters.FromResult("n", lambda r: 1)) == {"class": "benchx:result-function"}
-    assert meters.describe(Counter()) == {"class": f"{__name__}.Counter"}  # a user's meter: its class
+    # a user's meter: its class, and a hash of its source so that a change to it is visible
+    assert meters.describe(Counter()) == {"class": f"{__name__}.Counter", "version": params.source_version(Counter)}
+
+    # a function of the result is described by the function's source
+    def nfev(result):
+        return result.nfev
+
+    assert meters.describe(meters.FromResult("n", nfev)) == {
+        "class": "benchx:result-function",
+        "version": params.source_version(nfev),
+    }
 
 
-def test_the_description_has_the_meters_and_the_declaration_of_each_quantity():
+def test_a_meter_that_declares_a_version_is_described_by_it():
+    counter = Counter()
+    counter.version = 7
+    assert meters.describe(counter)["version"] == "7"
+
+
+def test_the_description_has_the_meters_the_waiting_ones_who_reports_what_and_the_declarations(dev):
+    from fake_device import Gpu
+
+    run = params.timed_loop(lambda: None, meters=[Counter(), Gpu(dev)], host="cpu-time")
+    described = meters.description(run)
+    assert [m["class"] for m in described["meters"]] == [f"{__name__}.Counter", "fake_device.Gpu"]
+    assert described["waiting"] == [1]  # the counter only reads; the device meter blocks, so wall-time depends on it
+    assert described["reported_by"] == {"n": 0, "gpu-time": 1}  # cpu-time is the loop's own: no meter
+    assert described["quantities"] == run.units and set(run.units) == {"n", "gpu-time", "cpu-time"}
+
+
+def test_a_meter_with_no_quantities_is_a_waiting_one_and_reports_nothing():
+    class OnlyWaits:
+        quantities = {}
+
+        def wait(self, state, value):
+            pass
+
+    described = meters.description(params.timed_loop(lambda: None, meters=[OnlyWaits()]))
+    assert described["waiting"] == [0] and described["reported_by"] == {} and described["quantities"] == {}
+
+
+def test_the_description_declares_cpu_time_when_it_is_asked_for():
     run = params.timed_loop(lambda: None, meters=[Counter()], host="cpu-time")
-    assert meters.description(run) == {
-        "meters": [{"class": f"{__name__}.Counter"}],
-        "quantities": {
-            "n": {"unit": "1", "direction": "lower-is-better", "aggregate": "sum"},
-            "cpu-time": {"unit": "s", "direction": "lower-is-better", "aggregate": "sum"},
-        },
+    assert meters.description(run)["quantities"] == {
+        "n": {"unit": "1", "direction": "lower-is-better", "aggregate": "sum"},
+        "cpu-time": {"unit": "s", "direction": "lower-is-better", "aggregate": "sum"},
     }
 
 
